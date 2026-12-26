@@ -264,9 +264,17 @@ button:disabled { cursor: default; }
   display: flex;
   align-items: center;
   gap: 7px;
+  margin: -4px -7px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  color: var(--ink);
+  text-decoration: none;
+  cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
 }
+.brand:hover { background: var(--hover-bg); color: var(--ink); }
 .brand-target { flex: none; color: var(--accent); }
 .brand-name {
   color: var(--ink);
@@ -370,6 +378,15 @@ button:disabled { cursor: default; }
   transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
 .pill-btn:hover { background: var(--hover-bg); color: var(--ink); border-color: var(--line-strong); }
+.ai-entry {
+  text-decoration: none;
+  color: var(--accent-contrast);
+  background: var(--accent);
+  border-color: var(--accent);
+  padding: 0 13px;
+}
+.ai-entry:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-contrast); }
+.ai-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pill-btn.has-filters { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-strong); }
 .badge {
   display: inline-grid;

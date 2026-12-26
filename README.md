@@ -8,11 +8,13 @@
 index.html                    页面骨架
 style.css                     样式
 app.js                        交互逻辑
+ai.html                       数之谜题库AI Agent（DSH 风格，已接入 DeepSeek 代理；会话历史存 localStorage）
 image-viewer.css              新版图片查看器样式
 js/
+  ai-client.js                AI 代理客户端（ES Module，固定走 OpenAI 兼容格式）
   content.js                  内容加载、CDN 回退、进度统计、持久缓存
   image-viewer.js             新版图片查看器（缩放、平移、缩略图）
-  markdown.js                 Markdown / KaTeX 渲染
+  markdown.js                 共享 Markdown / KaTeX 渲染器（题库与 AI）
   url-state.js                URL 视图状态编解码
 favicon.ico                   站点图标
 favicon.svg                   备用站点图标

@@ -1,13 +1,19 @@
-/* Markdown + KaTeX 渲染（无 DOM 绑定，浏览器全局 ZBMarkdown） */
+/* Markdown + KaTeX 渲染（无 DOM 绑定，题库与 AI 页面共用，浏览器全局 ZBMarkdown） */
 (function () {
   'use strict';
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
   window.ZBMarkdown = {
     create: function (opts) {
       opts = opts || {};
-      var esc = opts.esc;
-      var contentAssetUrl = opts.assetUrl;
-      var contentFallbackUrls = opts.fallbackUrls;
-      var getTokens = opts.tokens || function () { return []; };
+      // 题库会传入内容 CDN 和搜索词；AI 页面不传时使用通用默认值。
+      var esc = typeof opts.esc === 'function' ? opts.esc : escapeHtml;
+      var contentAssetUrl = typeof opts.assetUrl === 'function' ? opts.assetUrl : function (url) { return url; };
+      var contentFallbackUrls = typeof opts.fallbackUrls === 'function' ? opts.fallbackUrls : function () { return []; };
+      var getTokens = typeof opts.tokens === 'function' ? opts.tokens : function () { return []; };
 
     function normalizeTex(tex) {
       return String(tex == null ? '' : tex)

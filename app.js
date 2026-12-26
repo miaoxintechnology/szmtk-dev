@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VER = '0.8.50';
+  var VER = '0.9.0';
   var PAGE_SIZE = 5;
   var FONT_MIN = 50, FONT_MAX = 300;
   var $ = function (id) { return document.getElementById(id); };
