@@ -952,6 +952,43 @@ select option, select optgroup { background: var(--panel-bg); color: var(--ink);
 .q-body pre code, .solution-body pre code { padding: 0; border: 0; background: none; font-size: 1em; }
 .q-body table, .solution-body table { width: auto; max-width: 100%; margin: .7em 0; border-collapse: collapse; font-size: .92em; }
 .q-body th, .q-body td, .solution-body th, .solution-body td { padding: 5px 10px; border: 1px solid var(--line); text-align: left; }
+/* Extended Markdown from the local markdown-it plugins. */
+.q-body .contains-task-list, .solution-body .contains-task-list { padding-left: .2em; list-style: none; }
+.q-body .task-list-item, .solution-body .task-list-item { list-style: none; }
+.q-body .task-list-item-checkbox, .solution-body .task-list-item-checkbox {
+  width: 1em;
+  height: 1em;
+  margin: 0 .45em 0 0;
+  vertical-align: -.08em;
+  accent-color: var(--accent);
+  opacity: 1;
+  pointer-events: none;
+}
+.q-body dl, .solution-body dl { margin: .55em 0; }
+.q-body dt, .solution-body dt { margin-top: .45em; color: var(--ink); font-weight: 700; }
+.q-body dt:first-child, .solution-body dt:first-child { margin-top: 0; }
+.q-body dd, .solution-body dd { margin: .12em 0 0 1.25em; color: var(--ink-soft); }
+.q-body sub, .q-body sup, .solution-body sub, .solution-body sup { position: relative; font-size: .78em; line-height: 0; vertical-align: baseline; }
+.q-body sup, .solution-body sup { top: -.46em; }
+.q-body sub, .solution-body sub { bottom: -.22em; }
+.q-body mark, .solution-body mark { padding: 0 .18em; border-radius: 3px; background: var(--accent-soft); color: inherit; }
+.q-body ins, .solution-body ins {
+  padding: 0 .12em;
+  border-bottom: 1px solid var(--accent-border);
+  border-radius: 3px;
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+.q-body s, .q-body del, .solution-body s, .solution-body del { color: var(--muted); }
+.q-body abbr[title], .solution-body abbr[title] { border-bottom: 1px dotted var(--muted); text-decoration: none; cursor: help; }
+.q-body .footnote-ref, .solution-body .footnote-ref { top: -.44em; margin-left: 1px; font-size: .7em; line-height: 1; }
+.q-body .footnote-ref a, .solution-body .footnote-ref a { padding: 0 1px; text-decoration: none; }
+.q-body .footnotes, .solution-body .footnotes { margin-top: 14px; color: var(--muted); font-size: .88em; line-height: 1.7; }
+.q-body .footnotes-sep, .solution-body .footnotes-sep { margin: 16px 0 10px; }
+.q-body .footnotes-list, .solution-body .footnotes-list { margin: 0; padding-left: 20px; }
+.q-body .footnote-item, .solution-body .footnote-item { margin: 3px 0; }
+.q-body .footnote-item p, .solution-body .footnote-item p { margin: 0 0 4px; }
+.q-body .footnote-backref, .solution-body .footnote-backref { margin-left: 2px; text-decoration: none; white-space: nowrap; }
 .q-figure { margin: 16px 0; text-align: center; }
 .q-figure img {
   display: block;

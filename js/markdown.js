@@ -37,10 +37,58 @@
     }
     /* ============ Markdown 排版 ============ */
     var mdRenderer = null;
+    var mdDocumentSequence = 0;
+    function highlightCodeBlock(code, language) {
+      var hljs = window.hljs;
+      if (!language || !hljs || typeof hljs.highlight !== 'function') return esc(code);
+      var lookup = String(language).toLowerCase();
+      try {
+        if (typeof hljs.getLanguage === 'function' && !hljs.getLanguage(lookup)) return esc(code);
+        var result = hljs.highlight(code, { language: lookup, ignoreIllegals: true });
+        return result && typeof result.value === 'string' ? result.value : esc(code);
+      } catch (error) {
+        return esc(code);
+      }
+    }
+    function renderMarkdownCodeBlock(token) {
+      var code = String(token.content == null ? '' : token.content);
+      var info = String(token.info == null ? '' : token.info).trim();
+      var rawLanguage = info ? info.split(/\s+/)[0] : '';
+      // Keep the fence's language token exactly as written (including its case).
+      // CSS must not transform it to uppercase; `text` is only the unlabelled fallback.
+      var language = rawLanguage || 'text';
+      var safeLanguage = esc(language);
+      return '<div class="md-code-block" data-code-language="' + safeLanguage + '">' +
+        '<div class="md-code-bar">' +
+          '<span class="md-code-language" title="' + safeLanguage + '">' + safeLanguage + '</span>' +
+          '<span class="md-code-actions">' +
+            '<button type="button" class="md-code-action" data-code-action="copy" aria-label="复制代码" title="复制代码">' +
+              '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="md-code-action-label">复制</span>' +
+            '</button>' +
+            '<button type="button" class="md-code-action" data-code-action="save" aria-label="保存代码" title="保存代码">' +
+              '<svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="md-code-action-label">保存</span>' +
+            '</button>' +
+          '</span>' +
+        '</div>' +
+        '<pre><code class="hljs">' + highlightCodeBlock(code, rawLanguage) + '</code></pre>' +
+      '</div>';
+    }
     function getMarkdown() {
       if (mdRenderer) return mdRenderer;
       if (!window.markdownit) return null;
-      mdRenderer = window.markdownit({ html: false, breaks: false, linkify: false, typographer: false });
+      mdRenderer = window.markdownit({ html: false, breaks: false, linkify: true, typographer: false });
+      [
+        window.markdownitFootnote,
+        window.markdownitDeflist,
+        window.markdownitSub,
+        window.markdownitSup,
+        window.markdownitMark,
+        window.markdownitIns,
+        window.markdownitAbbr,
+        window.markdownitTaskLists
+      ].forEach(function (plugin) {
+        if (typeof plugin === 'function') mdRenderer.use(plugin);
+      });
       var imgRule = mdRenderer.renderer.rules.image;
       mdRenderer.renderer.rules.image = function (tokens, idx, options, env, self) {
         tokens[idx].attrSet('loading', 'lazy');
@@ -54,11 +102,44 @@
         tokens[idx].attrSet('rel', 'noopener noreferrer');
         return linkRule(tokens, idx, options, env, self);
       };
+      if (opts.codeBlocks === true) {
+        var codeBlockRule = function (tokens, idx) {
+          return renderMarkdownCodeBlock(tokens[idx]);
+        };
+        mdRenderer.renderer.rules.fence = codeBlockRule;
+        mdRenderer.renderer.rules.code_block = codeBlockRule;
+      }
       return mdRenderer;
     }
     function protectMarkdownMath(src) {
       var out = '', store = [], i = 0, n = src.length;
       while (i < n) {
+        // Fenced code is literal: leave `$`, `\(` and similar code characters
+        // untouched so copied/saved code stays byte-for-byte what the model wrote.
+        if (i === 0 || src.charAt(i - 1) === '\n') {
+          var fenceLineEnd = src.indexOf('\n', i);
+          if (fenceLineEnd < 0) fenceLineEnd = n;
+          var fenceOpening = src.slice(i, fenceLineEnd);
+          var fenceMatch = /^( {0,3})(`{3,}|~{3,})/.exec(fenceOpening);
+          if (fenceMatch) {
+            var fenceChar = fenceMatch[2].charAt(0);
+            var fenceLength = fenceMatch[2].length;
+            var afterFence = fenceOpening.slice(fenceMatch[0].length);
+            if (!(fenceChar === '`' && afterFence.indexOf('`') >= 0)) {
+              var fenceEnd = fenceLineEnd < n ? fenceLineEnd + 1 : n;
+              while (fenceEnd < n) {
+                var closingLineEnd = src.indexOf('\n', fenceEnd);
+                if (closingLineEnd < 0) closingLineEnd = n;
+                var closingMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(src.slice(fenceEnd, closingLineEnd));
+                fenceEnd = closingLineEnd < n ? closingLineEnd + 1 : n;
+                if (closingMatch && closingMatch[1].charAt(0) === fenceChar && closingMatch[1].length >= fenceLength) break;
+              }
+              out += src.slice(i, fenceEnd);
+              i = fenceEnd;
+              continue;
+            }
+          }
+        }
         var ch = src.charAt(i);
         if (ch === '\\' && i + 1 < n) {
           var next = src.charAt(i + 1);
@@ -150,7 +231,10 @@
       var md = getMarkdown(), text = String(src == null ? '' : src);
       if (!md) return '<p>' + esc(text).replace(/\n/g, '<br>') + '</p>';
       var p = protectMarkdownMath(text);
-      var html = md.render(p.src);
+      // A render can contain footnotes; unique docIds keep their anchors distinct
+      // when several messages are mounted on the same page.
+      var env = { docId: String(++mdDocumentSequence) };
+      var html = md.render(p.src, env);
       html = html.replace(/<img\b([^>]*?)\bsrc="([^"]+)"([^>]*)>/g, function (full, before, rawSrc, after) {
         var absolute = contentAssetUrl(rawSrc);
         if (absolute === rawSrc) return full;

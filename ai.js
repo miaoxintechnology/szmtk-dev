@@ -13,11 +13,13 @@
       var toast = document.getElementById('toast');
       var toastTimer = null;
       // 与题库共用 js/markdown.js：AI 的回答正文走同一个渲染器。
-      var assistantMarkdown = window.ZBMarkdown.create();
+var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       window.ZBAIMarkdown = assistantMarkdown;
 
       var thread = document.querySelector('.thread');
       var conversationScroll = document.querySelector('.conversation-scroll');
+      var conversationShell = document.querySelector('.conversation-shell');
+      var composerHost = document.querySelector('.composer-host');
       var conversationWidthHandles = Array.prototype.slice.call(document.querySelectorAll('[data-width-handle]'));
       var appShell = document.querySelector('.app');
       var sidebarElement = document.querySelector('.sidebar');
@@ -43,6 +45,10 @@
       var workspacePickerMenu = document.getElementById('workspacePickerMenu');
       var conversationMoreBtn = document.getElementById('conversationMoreBtn');
       var conversationMoreMenu = document.getElementById('conversationMoreMenu');
+      var backToBottomBtn = document.getElementById('backToBottomBtn');
+      var aiFontDown = document.getElementById('aiFontDown');
+      var aiFontUp = document.getElementById('aiFontUp');
+      var aiFontInput = document.getElementById('aiFontInput');
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
@@ -70,9 +76,21 @@
       var AI_RETRY_MAX_DELAY_MS = 10000;
       var AI_RETRY_JITTER_RATIO = 0.1;
       var AI_RETRYABLE_CODES = ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'];
+      var AI_TTS_VOICE = 'stella';
+      var AI_TTS_FORMAT = 'pcm';
+      var AI_TTS_SAMPLE_RATE = 24000;
+      var AI_TTS_BITS = 16;
+      var AI_TTS_CHANNELS = 1;
+      var AI_TTS_MAX_BILLED_CHARS = 10000;
+      var AI_TTS_CACHE_MAX_ENTRIES = 4;
+      var AI_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024;
       var SIDEBAR_WIDTH_MIN = 264;
       var SIDEBAR_WIDTH_DEFAULT = 280;
       var SIDEBAR_WIDTH_MAX = 520;
+      var AI_FONT_SIZE_MIN = 80;
+      var AI_FONT_SIZE_MAX = 500;
+      var AI_FONT_SIZE_DEFAULT = 100;
+      var AI_FONT_SIZE_STEP = 10;
       var aiPreferences = readAiPreferences();
       var AI_SYSTEM_PROMPT = '你是一个乐于助人的助手';
       var STALE_REQUEST = { aiStaleRequest: true };
@@ -101,8 +119,13 @@
       var searchQuery = '';
       var messageClockTimer = null;
       var activeSpeech = null;
-      var speechSupported = typeof window.speechSynthesis !== 'undefined'
-        && typeof window.SpeechSynthesisUtterance === 'function';
+      var speechAudioCache = new Map();
+      var speechAudioCacheBytes = 0;
+      var speechSupported = typeof window.Audio === 'function'
+        && typeof window.Blob === 'function'
+        && typeof window.fetch === 'function'
+        && typeof window.URL !== 'undefined'
+        && typeof window.URL.createObjectURL === 'function';
       var usagePopover = null;
       var usagePopoverTrigger = null;
       var modelPickerPopover = null;
@@ -164,6 +187,8 @@
         input.placeholder = view === 'welcome'
           ? '发消息开始对话'
           : '继续发消息…';
+        updateBackToBottomButton();
+        requestAnimationFrame(syncComposerHeightReservation);
       }
 
       function blockWhileBusy() {
@@ -310,6 +335,7 @@
           theme: 'light',
           sidebarCollapsed: false,
           sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+          fontSize: AI_FONT_SIZE_DEFAULT,
           trajectoryUseActualTime: false,
           conversationContentWidth: null
         };
@@ -322,6 +348,9 @@
             if (typeof stored.sidebarCollapsed === 'boolean') preferences.sidebarCollapsed = stored.sidebarCollapsed;
             if (typeof stored.sidebarWidth === 'number' && Number.isFinite(stored.sidebarWidth) && stored.sidebarWidth > 0) {
               preferences.sidebarWidth = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(stored.sidebarWidth)));
+            }
+            if (typeof stored.fontSize === 'number' && Number.isFinite(stored.fontSize) && stored.fontSize > 0) {
+              preferences.fontSize = Math.min(AI_FONT_SIZE_MAX, Math.max(AI_FONT_SIZE_MIN, Math.round(stored.fontSize)));
             }
             if (typeof stored.trajectoryUseActualTime === 'boolean') preferences.trajectoryUseActualTime = stored.trajectoryUseActualTime;
             if (typeof stored.conversationContentWidth === 'number' && Number.isFinite(stored.conversationContentWidth) && stored.conversationContentWidth > 0) {
@@ -342,6 +371,9 @@
             sidebarWidth: (typeof aiPreferences.sidebarWidth === 'number' && Number.isFinite(aiPreferences.sidebarWidth))
               ? Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(aiPreferences.sidebarWidth)))
               : SIDEBAR_WIDTH_DEFAULT,
+            fontSize: (typeof aiPreferences.fontSize === 'number' && Number.isFinite(aiPreferences.fontSize))
+              ? Math.min(AI_FONT_SIZE_MAX, Math.max(AI_FONT_SIZE_MIN, Math.round(aiPreferences.fontSize)))
+              : AI_FONT_SIZE_DEFAULT,
             trajectoryUseActualTime: aiPreferences.trajectoryUseActualTime === true,
             conversationContentWidth: (typeof aiPreferences.conversationContentWidth === 'number' && Number.isFinite(aiPreferences.conversationContentWidth) && aiPreferences.conversationContentWidth > 0)
               ? aiPreferences.conversationContentWidth
@@ -604,6 +636,78 @@
         window.addEventListener('pointerup', endSidebarWidthDrag);
         window.addEventListener('pointercancel', cancelSidebarWidthDrag);
         window.addEventListener('blur', function () { cancelSidebarWidthDrag(); });
+      }
+
+      function resolveAiFontSize(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return AI_FONT_SIZE_DEFAULT;
+        return Math.min(AI_FONT_SIZE_MAX, Math.max(AI_FONT_SIZE_MIN, Math.round(value)));
+      }
+
+      function publishAiFontSize(value) {
+        var resolved = resolveAiFontSize(value);
+        if (appShell) {
+          var scale = resolved / 100;
+          appShell.style.setProperty('--ai-font-scale', String(scale));
+          appShell.style.setProperty('--ai-font-inverse', String(1 / scale));
+        }
+        if (aiFontInput) aiFontInput.value = String(resolved);
+        if (aiFontDown) aiFontDown.disabled = resolved <= AI_FONT_SIZE_MIN;
+        if (aiFontUp) aiFontUp.disabled = resolved >= AI_FONT_SIZE_MAX;
+        return resolved;
+      }
+
+      function syncAiFontSize() {
+        return publishAiFontSize(aiPreferences.fontSize);
+      }
+
+      function setAiFontSize(value) {
+        var resolved = resolveAiFontSize(value);
+        var wasNearBottom = isNearBottom();
+        aiPreferences.fontSize = resolved;
+        publishAiFontSize(resolved);
+        saveAiPreferences();
+        if (wasNearBottom) {
+          scrollToBottom();
+          requestAnimationFrame(function () { scrollToBottom(); });
+        } else {
+          updateBackToBottomButton();
+        }
+      }
+
+      function setAiFontSizeValue(value) {
+        var raw = String(value == null ? '' : value).trim();
+        var number = Number(raw);
+        if (!raw || !Number.isFinite(number)) {
+          publishAiFontSize(aiPreferences.fontSize);
+          return;
+        }
+        setAiFontSize(number);
+      }
+
+      function initAiFontSizeControl() {
+        syncAiFontSize();
+        if (aiFontDown) aiFontDown.addEventListener('click', function (event) {
+          event.stopPropagation();
+          setAiFontSize(resolveAiFontSize(aiPreferences.fontSize) - AI_FONT_SIZE_STEP);
+        });
+        if (aiFontUp) aiFontUp.addEventListener('click', function (event) {
+          event.stopPropagation();
+          setAiFontSize(resolveAiFontSize(aiPreferences.fontSize) + AI_FONT_SIZE_STEP);
+        });
+        if (aiFontInput) {
+          aiFontInput.addEventListener('change', function () { setAiFontSizeValue(this.value); });
+          aiFontInput.addEventListener('keydown', function (event) {
+            event.stopPropagation();
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              setAiFontSizeValue(this.value);
+              this.blur();
+            } else if (event.key === 'Escape') {
+              this.value = String(resolveAiFontSize(aiPreferences.fontSize));
+              this.blur();
+            }
+          });
+        }
       }
 
       function buildAIRequestOptions(modelId, reasoningEffort) {
@@ -1486,8 +1590,57 @@
           conversationScroll.scrollHeight - conversationScroll.scrollTop - conversationScroll.clientHeight < 120;
       }
 
+      function updateBackToBottomButton() {
+        if (!backToBottomBtn) return;
+        var show = !!conversationScroll &&
+          main.getAttribute('data-view') === 'chat' &&
+          activeSessionView === 'chat' &&
+          !isNearBottom();
+        backToBottomBtn.hidden = !show;
+      }
+
       function scrollToBottom() {
         if (conversationScroll) conversationScroll.scrollTop = conversationScroll.scrollHeight;
+        updateBackToBottomButton();
+      }
+
+      function initBackToBottomControl() {
+        if (!backToBottomBtn) return;
+        backToBottomBtn.addEventListener('click', function () {
+          if (!conversationScroll) return;
+          conversationScroll.scrollTop = conversationScroll.scrollHeight;
+          updateBackToBottomButton();
+        });
+        updateBackToBottomButton();
+      }
+
+      function syncComposerHeightReservation() {
+        if (!conversationShell || !composerHost) return;
+        var nextHeight = Math.ceil(composerHost.getBoundingClientRect().height);
+        if (!nextHeight) return;
+        var previous = conversationShell.style.getPropertyValue('--ai-composer-height');
+        if (previous === nextHeight + 'px') return;
+        var stick = isNearBottom();
+        conversationShell.style.setProperty('--ai-composer-height', nextHeight + 'px');
+        if (stick) {
+          scrollToBottom();
+          requestAnimationFrame(function () { scrollToBottom(); });
+        } else {
+          updateBackToBottomButton();
+        }
+      }
+
+      function initComposerHeightReservation() {
+        if (!conversationShell || !composerHost) return;
+        syncComposerHeightReservation();
+        if (typeof ResizeObserver === 'function') {
+          new ResizeObserver(function () { syncComposerHeightReservation(); }).observe(composerHost);
+        }
+        window.addEventListener('resize', syncComposerHeightReservation);
+      }
+
+      if (backToBottomBtn) {
+        window.addEventListener('resize', updateBackToBottomButton);
       }
 
       function renderAssistantBody(turn) {
@@ -1736,21 +1889,380 @@
         return button;
       }
 
-      function setSpeechButtonState(button, reading) {
+      var CODE_BLOCK_EXTENSIONS = {
+        javascript: 'js', js: 'js', jsx: 'jsx', mjs: 'mjs', cjs: 'cjs', node: 'js',
+        typescript: 'ts', ts: 'ts', tsx: 'tsx',
+        python: 'py', py: 'py', 'python-repl': 'py',
+        bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh', console: 'sh',
+        powershell: 'ps1', ps1: 'ps1', pwsh: 'ps1',
+        json: 'json', jsonc: 'jsonc', json5: 'json5',
+        xml: 'xml', html: 'html', htm: 'html', xhtml: 'html', svg: 'svg',
+        css: 'css', scss: 'scss', less: 'less', sass: 'sass',
+        java: 'java', kotlin: 'kt', kt: 'kt', scala: 'scala', groovy: 'groovy',
+        c: 'c', h: 'h', cpp: 'cpp', 'c++': 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'hpp', hh: 'hpp',
+        csharp: 'cs', cs: 'cs', 'c#': 'cs', go: 'go', golang: 'go', rust: 'rs', rs: 'rs',
+        ruby: 'rb', rb: 'rb', php: 'php', 'php-template': 'php', perl: 'pl', pl: 'pl', lua: 'lua',
+        swift: 'swift', objectivec: 'm', objc: 'm', r: 'r',
+        sql: 'sql', mysql: 'sql', pgsql: 'sql', postgresql: 'sql', sqlite: 'sql',
+        yaml: 'yaml', yml: 'yaml', toml: 'toml', ini: 'ini', properties: 'properties', env: 'env',
+        diff: 'diff', patch: 'diff', markdown: 'md', md: 'md', makefile: 'mk', make: 'mk',
+        dockerfile: 'dockerfile', docker: 'dockerfile', graphql: 'graphql', gql: 'graphql',
+        wasm: 'wasm', vbnet: 'vb', vb: 'vb', http: 'http', nginx: 'conf', latex: 'tex', tex: 'tex',
+        protobuf: 'proto', proto: 'proto', clojure: 'clj', clj: 'clj', dart: 'dart',
+        plaintext: 'txt', text: 'txt', txt: 'txt'
+      };
+
+      function getCodeBlockText(block) {
+        var code = block && block.querySelector('pre code');
+        var text = code ? (code.textContent || '') : '';
+        if (text.slice(-1) === '\n') text = text.slice(0, -1);
+        if (text.slice(-1) === '\r') text = text.slice(0, -1);
+        return text;
+      }
+
+      function getCodeBlockExtension(language) {
+        return CODE_BLOCK_EXTENSIONS[String(language || '').trim().toLowerCase()] || 'txt';
+      }
+
+      function flashCodeAction(button, doneLabel) {
         if (!button) return;
+        var use = button.querySelector('use');
+        var label = button.querySelector('.md-code-action-label');
+        if (use) use.setAttribute('href', '#i-check');
+        if (label) label.textContent = doneLabel;
+        button.classList.add('is-done');
+        button.setAttribute('aria-label', doneLabel);
+        button.title = doneLabel;
+        clearTimeout(button._codeActionResetTimer);
+        button._codeActionResetTimer = setTimeout(function () {
+          if (!button.isConnected) return;
+          var isSave = button.getAttribute('data-code-action') === 'save';
+          var actionLabel = isSave ? '保存' : '复制';
+          var actionTitle = isSave ? '保存代码' : '复制代码';
+          button.classList.remove('is-done');
+          if (use) use.setAttribute('href', isSave ? '#i-download' : '#i-copy');
+          if (label) label.textContent = actionLabel;
+          button.setAttribute('aria-label', actionTitle);
+          button.title = actionTitle;
+        }, 1600);
+      }
+
+      function saveCodeBlock(block) {
+        var text = getCodeBlockText(block);
+        var extension = getCodeBlockExtension(block ? block.getAttribute('data-code-language') : '');
+        var now = new Date();
+        var stamp = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0')
+          + '-' + String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0')
+          + String(now.getSeconds()).padStart(2, '0');
+        var filename = 'zhibank-code-' + stamp + '.' + extension;
+        var payload = text + (text.slice(-1) === '\n' ? '' : '\n');
+        var blob = new Blob([payload], { type: 'text/plain;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        showToast('代码已保存');
+      }
+
+      document.addEventListener('click', function (event) {
+        var target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        var button = target.closest('[data-code-action]');
+        if (!button) return;
+        var block = button.closest('.md-code-block');
+        if (!block) return;
+        var action = button.getAttribute('data-code-action');
+        if (action === 'copy') {
+          writeClipboardText(getCodeBlockText(block)).then(function (copied) {
+            if (copied) flashCodeAction(button, '已复制');
+            else showToast('复制失败，请重试');
+          });
+        } else if (action === 'save') {
+          saveCodeBlock(block);
+          flashCodeAction(button, '已保存');
+        }
+      });
+
+      function setSpeechButtonState(button, state) {
+        if (!button) return;
+        var loading = state === 'loading';
+        var reading = state === 'playing';
+        button.classList.toggle('is-loading', loading);
         button.classList.toggle('is-reading', reading);
-        button.setAttribute('aria-label', reading ? '停止朗读' : '朗读');
-        button.title = reading ? '停止朗读' : (button.disabled ? '当前浏览器不支持朗读' : '朗读');
+        var label = loading ? '正在合成语音，点击取消' : (reading ? '停止朗读' : '朗读');
+        button.setAttribute('aria-label', label);
+        button.title = speechSupported ? label : '当前浏览器不支持语音播放';
+      }
+
+      function releaseSpeechResources(state, abortRequest) {
+        if (!state) return;
+        if (abortRequest && state.controller) {
+          try { state.controller.abort(); } catch (error) {}
+        }
+        state.controller = null;
+        if (state.audio) {
+          try { state.audio.pause(); } catch (error) {}
+          state.audio.onended = null;
+          state.audio.onerror = null;
+          state.audio = null;
+        }
+        if (state.objectUrl) {
+          try { window.URL.revokeObjectURL(state.objectUrl); } catch (error) {}
+          state.objectUrl = null;
+        }
       }
 
       function stopActiveSpeech() {
-        if (!activeSpeech) return;
-        var button = activeSpeech.button;
+        var state = activeSpeech;
+        if (!state) return;
         activeSpeech = null;
-        if (window.speechSynthesis) {
-          try { window.speechSynthesis.cancel(); } catch (error) {}
+        releaseSpeechResources(state, true);
+        if (state.button && state.button.isConnected) setSpeechButtonState(state.button, 'idle');
+      }
+
+      function finishSpeech(state) {
+        if (activeSpeech !== state) return;
+        activeSpeech = null;
+        releaseSpeechResources(state, false);
+        if (state.button && state.button.isConnected) setSpeechButtonState(state.button, 'idle');
+      }
+
+      // Extract a readable plain-text transcript from the rendered answer. The
+      // TTS request uses filter_markdown:false, so remove Markdown itself and
+      // skip control-bar labels/buttons, footnote back-links and KaTeX markup.
+      function assistantSpeechText(element, message) {
+        var body = element && element.querySelector('.assistant-body');
+        if (!body) return String(message && message.content || '').trim();
+        var chunks = [];
+        var blockTags = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
+        function separator() {
+          if (chunks.length && chunks[chunks.length - 1] !== '\n') chunks.push('\n');
         }
-        if (button && button.isConnected) setSpeechButtonState(button, false);
+        function walk(node) {
+          if (node.nodeType === 3) {
+            var value = String(node.nodeValue || '');
+            if (value.trim()) chunks.push(value.replace(/\s+/g, ' '));
+            else if (value) chunks.push(' ');
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          var tag = node.tagName;
+          if (node.matches && node.matches('.md-code-bar,.footnote-backref,button,script,style,.katex')) return;
+          if (tag === 'BR') { chunks.push('\n'); return; }
+          if (tag === 'IMG') {
+            var alt = node.getAttribute('alt');
+            if (alt && alt.trim()) chunks.push(alt.trim());
+            return;
+          }
+          if (tag === 'PRE') {
+            separator();
+            var code = String(node.textContent || '').replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
+            if (code) chunks.push(code);
+            separator();
+            return;
+          }
+          var isBlock = blockTags.test(tag);
+          if (isBlock) separator();
+          if (tag === 'TD' || tag === 'TH') chunks.push(' ');
+          for (var child = node.firstChild; child; child = child.nextSibling) walk(child);
+          if (isBlock) separator();
+        }
+        walk(body);
+        return chunks.join('').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
+      }
+
+      function ttsBilledLength(text) {
+        var total = 0;
+        for (var i = 0; i < text.length; i++) {
+          var code = text.charCodeAt(i);
+          if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+            total += 2;
+            i++;
+          } else {
+            total += code > 127 ? 2 : 1;
+          }
+        }
+        return total;
+      }
+
+      function splitTextForSpeech(text) {
+        var source = String(text || '').trim();
+        var chunks = [];
+        while (source) {
+          if (ttsBilledLength(source) <= AI_TTS_MAX_BILLED_CHARS) {
+            chunks.push(source);
+            break;
+          }
+          var used = 0, end = 0;
+          while (end < source.length) {
+            var code = source.charCodeAt(end);
+            var step = code >= 0xd800 && code <= 0xdbff && end + 1 < source.length ? 2 : 1;
+            var cost = step === 2 || code > 127 ? 2 : 1;
+            if (used + cost > AI_TTS_MAX_BILLED_CHARS) break;
+            used += cost;
+            end += step;
+          }
+          if (end <= 0) end = 1;
+          var cut = end;
+          var minimum = Math.floor(end * 0.55);
+          for (var p = end - 1; p >= minimum; p--) {
+            var ch = source.charAt(p);
+            if (ch === '\n' || /[。！？!?；;]/.test(ch)) { cut = p + 1; break; }
+          }
+          if (cut === end) {
+            for (var w = end - 1; w >= minimum; w--) {
+              if (/\s/.test(source.charAt(w))) { cut = w + 1; break; }
+            }
+          }
+          if (cut <= 0) cut = end;
+          var piece = source.slice(0, cut).trim();
+          if (piece) chunks.push(piece);
+          source = source.slice(cut).trim();
+        }
+        return chunks;
+      }
+
+      function buildSpeechWav(pcmBuffers, dataBytes) {
+        var header = new ArrayBuffer(44);
+        var view = new DataView(header);
+        function ascii(offset, text) {
+          for (var i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+        }
+        var blockAlign = AI_TTS_CHANNELS * AI_TTS_BITS / 8;
+        ascii(0, 'RIFF');
+        view.setUint32(4, 36 + dataBytes, true);
+        ascii(8, 'WAVE');
+        ascii(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, AI_TTS_CHANNELS, true);
+        view.setUint32(24, AI_TTS_SAMPLE_RATE, true);
+        view.setUint32(28, AI_TTS_SAMPLE_RATE * blockAlign, true);
+        view.setUint16(32, blockAlign, true);
+        view.setUint16(34, AI_TTS_BITS, true);
+        ascii(36, 'data');
+        view.setUint32(40, dataBytes, true);
+        return new Blob([header].concat(pcmBuffers), { type: 'audio/wav' });
+      }
+
+      async function synthesizeSpeechAudio(text, signal) {
+        var client = await aiClientPromise;
+        var chunks = splitTextForSpeech(text);
+        var buffers = [], totalBytes = 0;
+        for (var i = 0; i < chunks.length; i++) {
+          if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          var response = await client.deepseekTTS({
+            text: chunks[i],
+            voice_id: AI_TTS_VOICE,
+            format: AI_TTS_FORMAT,
+            filter_markdown: false
+          }, { signal: signal });
+          var contentType = String(response.headers.get('content-type') || '').toLowerCase();
+          if (contentType.indexOf('audio/pcm') !== 0) {
+            var raw = '';
+            try { raw = await response.text(); } catch (error) {}
+            var detail = raw;
+            try {
+              var parsed = JSON.parse(raw);
+              detail = parsed && parsed.error && (parsed.error.message || parsed.error) || raw;
+            } catch (error) {}
+            throw new Error(String(detail || '语音合成服务没有返回 PCM 音频'));
+          }
+          var pcm = await response.arrayBuffer();
+          if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (!pcm.byteLength || pcm.byteLength % 2 !== 0) {
+            throw new Error('语音合成返回的音频不完整，请重试');
+          }
+          buffers.push(pcm);
+          totalBytes += pcm.byteLength;
+        }
+        if (!buffers.length) throw new Error('没有可朗读的内容');
+        return buildSpeechWav(buffers, totalBytes);
+      }
+
+      function speechErrorMessage(error) {
+        var message = error && error.message ? String(error.message) : String(error || '');
+        var status = error && error.status;
+        if (status === 429) return '语音合成请求过于频繁，请稍后重试';
+        if (status === 503) return '语音合成服务繁忙，请稍后重试';
+        if (status === 504) return '语音合成超时，请稍后重试';
+        if (status === 400) {
+          if (/No readable text/i.test(message)) return '没有可朗读的内容';
+          if (/Content Exists Risk|content.?filter|内容审核/i.test(message)) return '朗读内容未通过内容审核';
+          if (/10000|too long|exceed/i.test(message)) return '回答过长，无法朗读';
+          return '朗读请求无效：' + message.replace(/^HTTP 400:\s*/i, '');
+        }
+        if (status === 401 || status === 403 || (error && error.code === 'AUTH')) return '朗读鉴权失败，请刷新页面后重试';
+        if (/Failed to fetch|NetworkError|Load failed|network connection|connection lost/i.test(message) || (error && error.code === 'TRANSPORT')) {
+          return '语音合成连接中断，请检查网络后重试';
+        }
+        if (error && error.code === 'TIMEOUT') return '语音合成超时，请稍后重试';
+        return '朗读失败：' + (message || '请稍后重试');
+      }
+
+      function getCachedSpeechAudio(key) {
+        if (!speechAudioCache.has(key)) return null;
+        var blob = speechAudioCache.get(key);
+        speechAudioCache.delete(key);
+        speechAudioCache.set(key, blob);
+        return blob;
+      }
+
+      function rememberSpeechAudio(key, blob) {
+        if (!blob || blob.size > AI_TTS_CACHE_MAX_BYTES) return;
+        var previous = speechAudioCache.get(key);
+        if (previous) {
+          speechAudioCacheBytes -= previous.size;
+          speechAudioCache.delete(key);
+        }
+        speechAudioCache.set(key, blob);
+        speechAudioCacheBytes += blob.size;
+        while (speechAudioCache.size > AI_TTS_CACHE_MAX_ENTRIES || speechAudioCacheBytes > AI_TTS_CACHE_MAX_BYTES) {
+          var oldestKey = speechAudioCache.keys().next().value;
+          var oldest = speechAudioCache.get(oldestKey);
+          speechAudioCache.delete(oldestKey);
+          speechAudioCacheBytes -= oldest.size;
+        }
+      }
+
+      function forgetCachedSpeechAudio(key) {
+        var blob = speechAudioCache.get(key);
+        if (!blob) return;
+        speechAudioCache.delete(key);
+        speechAudioCacheBytes = Math.max(0, speechAudioCacheBytes - blob.size);
+      }
+
+      function playSpeechBlob(blob, state) {
+        if (activeSpeech !== state) return;
+        try {
+          state.objectUrl = window.URL.createObjectURL(blob);
+          var audio = new window.Audio(state.objectUrl);
+          state.audio = audio;
+          audio.onended = function () { finishSpeech(state); };
+          audio.onerror = function () {
+            if (activeSpeech !== state) return;
+            if (state.cacheKey) forgetCachedSpeechAudio(state.cacheKey);
+            finishSpeech(state);
+            showToast('朗读播放失败，请重试');
+          };
+          setSpeechButtonState(state.button, 'playing');
+          var playing = audio.play();
+          if (playing && typeof playing.catch === 'function') {
+            playing.catch(function (error) {
+              if (activeSpeech !== state) return;
+              finishSpeech(state);
+              showToast(error && error.name === 'NotAllowedError' ? '浏览器阻止了自动播放，请再点一次朗读' : '朗读播放失败，请重试');
+            });
+          }
+        } catch (error) {
+          finishSpeech(state);
+          showToast('朗读播放失败，请重试');
+        }
       }
 
       function toggleReadAloud(message, element, button) {
@@ -1760,36 +2272,37 @@
           return;
         }
         stopActiveSpeech();
-        var body = element.querySelector('.assistant-body');
-        var text = ((body && (body.innerText || body.textContent)) || message.content || '').trim();
+        var text = assistantSpeechText(element, message);
         if (!text) {
           showToast('没有可朗读的内容');
           return;
         }
-        var utterance;
-        try {
-          utterance = new window.SpeechSynthesisUtterance(text);
-        } catch (error) {
-          showToast('当前浏览器不支持朗读');
+        var state = {
+          button: button,
+          cacheKey: AI_TTS_VOICE + '\n' + text,
+          controller: typeof window.AbortController === 'function' ? new window.AbortController() : null,
+          audio: null,
+          objectUrl: null
+        };
+        activeSpeech = state;
+        setSpeechButtonState(button, 'loading');
+        var cached = getCachedSpeechAudio(state.cacheKey);
+        if (cached) {
+          playSpeechBlob(cached, state);
           return;
         }
-        utterance.lang = 'zh-CN';
-        var state = { button: button, utterance: utterance };
-        activeSpeech = state;
-        utterance.onend = function () {
+        synthesizeSpeechAudio(text, state.controller ? state.controller.signal : null).then(function (blob) {
+          if (activeSpeech !== state) return;
+          state.controller = null;
+          rememberSpeechAudio(state.cacheKey, blob);
+          playSpeechBlob(blob, state);
+        }).catch(function (error) {
           if (activeSpeech !== state) return;
           activeSpeech = null;
-          if (button.isConnected) setSpeechButtonState(button, false);
-        };
-        utterance.onerror = utterance.onend;
-        try {
-          window.speechSynthesis.speak(utterance);
-          setSpeechButtonState(button, true);
-        } catch (error) {
-          if (activeSpeech === state) activeSpeech = null;
-          setSpeechButtonState(button, false);
-          showToast('当前浏览器不支持朗读');
-        }
+          releaseSpeechResources(state, true);
+          if (button.isConnected) setSpeechButtonState(button, 'idle');
+          if (!error || error.name !== 'AbortError' && error.code !== 'ABORTED') showToast(speechErrorMessage(error));
+        });
       }
 
       function appendProcessDisclosure(container, options) {
@@ -1801,8 +2314,8 @@
         row.setAttribute('aria-expanded', 'false');
         var iconId = options.icon === 'document' ? 'i-document' : 'i-context';
         var iconClass = options.icon === 'document' ? 'icon' : 'icon context-injection-glyph';
-        row.innerHTML = '<span class="process-leading"><span class="process-idle"><svg class="' + iconClass + '" aria-hidden="true"><use href="#' +
-          iconId + '"/></svg></span><svg class="icon process-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span>';
+        row.innerHTML = '<span class="process-leading"><svg class="' + iconClass + '" aria-hidden="true"><use href="#' +
+          iconId + '"/></svg></span>';
         var title = document.createElement('span');
         title.className = 'process-title';
         title.textContent = options.title;
@@ -1827,6 +2340,13 @@
           summary.textContent = options.summary;
           row.appendChild(summary);
         }
+        var chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        chevron.setAttribute('class', 'icon process-chevron');
+        chevron.setAttribute('aria-hidden', 'true');
+        var chevronUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        chevronUse.setAttribute('href', '#i-chevron-right');
+        chevron.appendChild(chevronUse);
+        row.appendChild(chevron);
         var body = document.createElement('div');
         body.className = 'process-body';
         body.hidden = true;
@@ -2077,7 +2597,7 @@
         readButton.className = 'message-action';
         readButton.setAttribute('data-action', 'read-aloud');
         readButton.setAttribute('aria-label', '朗读');
-        readButton.title = speechSupported ? '朗读' : '当前浏览器不支持朗读';
+        readButton.title = speechSupported ? '朗读' : '当前浏览器不支持语音播放';
         readButton.disabled = !speechSupported;
         readButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-volume"/></svg>';
         readButton.addEventListener('click', function () { toggleReadAloud(message, element, readButton); });
@@ -3113,6 +3633,7 @@
       });
       if (conversationScroll) conversationScroll.addEventListener('scroll', function () {
         if (usagePopover) closeUsagePopover(false);
+        updateBackToBottomButton();
       }, { passive: true });
       window.addEventListener('resize', function () {
         if (usagePopover) closeUsagePopover(false);
@@ -4605,6 +5126,7 @@
         if (trajectoryView) trajectoryView.hidden = !trajectory;
         syncSessionTabsState();
         if (trajectory) renderTrajectoryView(conversation);
+        updateBackToBottomButton();
       }
 
       function setConversationView(view) {
@@ -4627,7 +5149,12 @@
           if (view === 'trajectory') {
             conversationScroll.scrollTop = 0;
           } else {
-            (function (position) { requestAnimationFrame(function () { conversationScroll.scrollTop = position; }); })(previousScroll || 0);
+            (function (position) {
+              requestAnimationFrame(function () {
+                conversationScroll.scrollTop = position;
+                updateBackToBottomButton();
+              });
+            })(previousScroll || 0);
           }
         }
       }
@@ -4755,6 +5282,7 @@
         closeWorkspacePicker(false);
         closeModelPicker(false);
         closeUsagePopover(false);
+        syncAiFontSize();
         conversationMoreMenu.hidden = false;
         conversationMoreBtn.setAttribute('aria-expanded', 'true');
         positionConversationMoreMenu();
@@ -5010,6 +5538,7 @@
       }
 
       function showWelcome() {
+        stopActiveSpeech();
         closeConversationMoreMenu(false);
         if (thread) thread.textContent = '';
         setView('welcome', '新会话');
@@ -6243,6 +6772,9 @@
       });
       initSidebarWidthControls();
       initConversationWidthControls();
+      initAiFontSizeControl();
+      initBackToBottomControl();
+      initComposerHeightReservation();
 
       async function restoreHistoryFromStorage() {
         var loaded = await loadHistoryStateForBoot();

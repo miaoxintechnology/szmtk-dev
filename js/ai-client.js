@@ -203,7 +203,7 @@ function isRawRequestBody(body) {
   return false;
 }
 
-async function proxyRequest(path, { method = 'POST', body = null, extraHeaders = {} } = {}) {
+async function proxyRequest(path, { method = 'POST', body = null, extraHeaders = {}, signal = null } = {}) {
   const token = await getToken();
   const headers = new Headers(extraHeaders);
   // 放在 extraHeaders 之后设置，调用方不能用额外的同名头覆盖 JWT。
@@ -212,6 +212,7 @@ async function proxyRequest(path, { method = 'POST', body = null, extraHeaders =
   const canHaveBody = method !== 'GET' && method !== 'HEAD';
   const rawBody = isRawRequestBody(body);
   const init = { method, headers };
+  if (signal) init.signal = signal;
   if (canHaveBody && body !== null) {
     init.body = rawBody || typeof body === 'string' ? body : JSON.stringify(body);
   }
@@ -724,7 +725,7 @@ export async function listAnthropicModels() {
 
 // ==================== DeepSeek Tools API (/v1/tools/*) ====================
 
-export async function deepseekToolRequest(tool, { method = 'POST', body = null, extraHeaders = {} } = {}) {
+export async function deepseekToolRequest(tool, { method = 'POST', body = null, extraHeaders = {}, signal = null } = {}) {
   if (typeof tool !== 'string' || !tool.trim()) {
     throw new TypeError('DeepSeek tool name/path must be a non-empty string');
   }
@@ -732,6 +733,7 @@ export async function deepseekToolRequest(tool, { method = 'POST', body = null, 
     method,
     body,
     extraHeaders,
+    signal,
   });
 }
 
@@ -771,8 +773,8 @@ export async function deepseekASR(file, { filename, extraHeaders = {} } = {}) {
 }
 
 // TTS 返回音频二进制流，保留原始 Response，调用方按需使用 blob()/arrayBuffer()/body。
-export async function deepseekTTS(params) {
-  return deepseekToolRequest('tts', { body: params });
+export async function deepseekTTS(params, { signal = null, extraHeaders = {} } = {}) {
+  return deepseekToolRequest('tts', { body: params, signal, extraHeaders });
 }
 
 export { getToken, clearToken, proxyRequest, parseSSE, RETRYABLE_FAILURE_CODES, modelRequestError, parseRetryAfterMs, classifyProviderError };

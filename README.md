@@ -22,9 +22,11 @@ favicon.ico                   站点图标
 favicon.svg                   备用站点图标
 vendor/
   dsh-codex-effort-slider/    DSH Codex 式思考强度滑条的改编来源（MIT，许可证见目录内 LICENSE）
+  highlight.js/               highlight.js 11.13.0（BSD-3-Clause），AI 页代码块语法高亮
   katex/                      KaTeX 公式引擎及字体
   lz-string/                  lz-string 1.5.0（MIT），仅用于解码旧 v3 压缩日志并迁移到可读的 v4
   markdown-it/                Markdown 渲染器
+  markdown-it-plugins/        脚注、定义列表、缩写、上下标、高亮、插入与任务列表扩展（各自许可证随文件提供）
 fonts/
   noto-sans-sc-chinese-simplified-400-normal.woff2
   noto-serif-sc-chinese-simplified-400-normal.woff2

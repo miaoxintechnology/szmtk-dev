@@ -10,7 +10,16 @@
   <!-- AI 回复与题库共用同一份 Markdown + KaTeX 渲染器（js/markdown.js） -->
   <link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.19.1">
   <script src="vendor/lz-string/lz-string.min.js?v=1.5.0"></script>
+  <script src="vendor/highlight.js/highlight.min.js?v=11.13.0"></script>
   <script src="vendor/markdown-it/markdown-it.min.js?v=15.1.1"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-footnote.min.js?v=3.0.3"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-deflist.min.js?v=2.1.0"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-abbr.min.js?v=1.0.4"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-mark.min.js?v=3.0.1"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-ins.min.js?v=3.0.0"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-sub.min.js?v=1.0.0"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-sup.min.js?v=1.0.0"></script>
+  <script src="vendor/markdown-it-plugins/markdown-it-task-lists.min.js?v=2.1.1"></script>
   <script src="vendor/katex/katex.min.js?v=0.19.1"></script>
   <script src="js/markdown.js?v=0.9.0"></script>
 </head>
@@ -228,6 +237,9 @@
             </div>
           </form>
           <div class="composer-dock" id="composerDock" data-composer-dock role="group" aria-label="会话信息" hidden></div>
+          <button class="back-to-bottom" id="backToBottomBtn" type="button" aria-label="回到底部" title="回到底部" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
 
         </footer>
       </div>
@@ -262,6 +274,16 @@
     <button type="button" role="menuitem" data-conversation-more-action="markdown"><svg class="icon" aria-hidden="true"><use href="#i-document"/></svg><span>复制会话为 Markdown</span></button>
     <button type="button" role="menuitem" data-conversation-more-action="copy-id"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制 Session ID</span></button>
     <button type="button" role="menuitem" data-conversation-more-action="export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>导出会话日志</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <div class="conversation-font-row" role="group" aria-label="字号">
+      <span class="conversation-font-label">字号</span>
+      <div class="ai-font-stepper">
+        <button id="aiFontDown" class="ai-font-step" type="button" aria-label="缩小字号" title="缩小字号">−</button>
+        <input id="aiFontInput" class="ai-font-input" type="number" min="80" max="500" step="1" value="100" inputmode="numeric" aria-label="字号百分比" autocomplete="off">
+        <span class="ai-font-unit" aria-hidden="true">%</span>
+        <button id="aiFontUp" class="ai-font-step" type="button" aria-label="放大字号" title="放大字号">+</button>
+      </div>
+    </div>
     <div class="workspace-actions-separator" role="separator"></div>
     <button type="button" role="menuitem" data-conversation-more-action="delete" class="is-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除会话</span></button>
   </div>
