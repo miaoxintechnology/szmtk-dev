@@ -1,0 +1,6422 @@
+/* 数之谜题库AI Agent 页面脚本。
+ * 由 agent.html 拆出；保持主体 IIFE 与末尾数学背景 IIFE 的原始执行顺序。
+ * 修改交互/状态逻辑请编辑本文件，agent.html 只保留页面结构。
+ */
+
+    (function () {
+      'use strict';
+      var main = document.getElementById('main');
+      var title = document.getElementById('topbarTitle');
+      var input = document.getElementById('composerInput');
+      var sendBtn = document.getElementById('sendBtn');
+      var form = document.getElementById('composerForm');
+      var toast = document.getElementById('toast');
+      var toastTimer = null;
+      // 与题库共用 js/markdown.js：AI 的回答正文走同一个渲染器。
+      var assistantMarkdown = window.ZBMarkdown.create();
+      window.ZBAIMarkdown = assistantMarkdown;
+
+      var thread = document.querySelector('.thread');
+      var conversationScroll = document.querySelector('.conversation-scroll');
+      var conversationWidthHandles = Array.prototype.slice.call(document.querySelectorAll('[data-width-handle]'));
+      var appShell = document.querySelector('.app');
+      var sidebarElement = document.querySelector('.sidebar');
+      var sidebarResizeHandle = document.getElementById('sidebarResizeHandle');
+      var sessionList = document.querySelector('.session-list');
+      var workspaceHead = document.getElementById('workspaceHead');
+      var workspaceSectionLabel = document.getElementById('workspaceSectionLabel');
+      var workspaceSearch = document.getElementById('workspaceSearch');
+      var sessionSearchBtn = document.getElementById('sessionSearchBtn');
+      var sessionSearchInput = document.getElementById('sessionSearchInput');
+      var sessionSearchClear = document.getElementById('sessionSearchClear');
+      var viewOptionsBtn = document.getElementById('viewOptionsBtn');
+      var viewOptionsMenu = document.getElementById('viewOptionsMenu');
+      var workspaceActionsMenu = document.getElementById('workspaceActionsMenu');
+      var workspaceActionsTargetId = null;
+      var workspaceActionsTrigger = null;
+      var sessionActionsMenu = document.getElementById('sessionActionsMenu');
+      var sessionActionsTargetId = null;
+      var sessionActionsTrigger = null;
+      var contextTitle = document.querySelector('.context-title');
+      var contextTrigger = document.querySelector('.context-trigger');
+      var workspacePickerBtn = document.getElementById('workspacePickerBtn');
+      var workspacePickerMenu = document.getElementById('workspacePickerMenu');
+      var conversationMoreBtn = document.getElementById('conversationMoreBtn');
+      var conversationMoreMenu = document.getElementById('conversationMoreMenu');
+      var modelPickerBtn = document.getElementById('modelPickerBtn');
+      var trajectoryView = document.getElementById('trajectoryView');
+      var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
+      var aiClientPromise = import('./js/ai-client.js?v=0.9.0');
+      var AI_MODELS = [
+        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
+        { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 1048576 }
+      ];
+      var AI_REASONING_EFFORTS = [
+        { id: 'off', name: 'Off' },
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High' },
+        { id: 'max', name: 'Max' }
+      ];
+      var DEFAULT_AI_MODEL = 'deepseek-flash';
+      var DEFAULT_AI_REASONING_EFFORT = 'high';
+      var AI_PREFERENCES_KEY = 'zhibank_ai_preferences_v1';
+      var CHAT_CONTENT_WIDTH_MIN = 640;
+      var CHAT_CONTENT_DEFAULT_MIN = 680;
+      var CHAT_CONTENT_DEFAULT_MAX = 880;
+      var CHAT_CONTENT_EDGE_BUDGET = 176;
+      // DSH llm-retry normal mode defaults: five eligible retries after the initial request.
+      var AI_RETRY_MAX_RETRIES = 5;
+      var AI_RETRY_INITIAL_DELAY_MS = 500;
+      var AI_RETRY_MAX_DELAY_MS = 10000;
+      var AI_RETRY_JITTER_RATIO = 0.1;
+      var AI_RETRYABLE_CODES = ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'];
+      var SIDEBAR_WIDTH_MIN = 264;
+      var SIDEBAR_WIDTH_DEFAULT = 280;
+      var SIDEBAR_WIDTH_MAX = 520;
+      var aiPreferences = readAiPreferences();
+      var AI_SYSTEM_PROMPT = '你是一个乐于助人的助手';
+      var STALE_REQUEST = { aiStaleRequest: true };
+      var DEFAULT_WORKSPACE_ID = 'default';
+      var UNCATEGORIZED_WORKSPACE_ID = 'uncategorized';
+      var HISTORY_KEY = 'zhibank_ai_history_v4';
+      var HISTORY_V3_KEY = 'zhibank_ai_history_v3';
+      var HISTORY_V2_KEY = 'zhibank_ai_history_v2';
+      var LEGACY_HISTORY_KEY = 'zhibank_ai_history_v1';
+      var HISTORY_IDB_NAME = 'zhibank-ai-history';
+      var HISTORY_IDB_VERSION = 1;
+      var HISTORY_IDB_STORE = 'history';
+      var HISTORY_IDB_RECORD_KEY = 'current';
+      var HISTORY_VERSION = 4;
+      var LEGACY_COMPRESSED_PREFIX = 'ZB3:';
+      var chat = { busy: false, generation: 0, activeId: null, turn: null };
+      var conversations = [];
+      var workspaces = [];
+      var activeWorkspaceId = DEFAULT_WORKSPACE_ID;
+      var historyStorageWarned = false;
+      var historyStorageBackend = 'pending';
+      var historyDatabase = null;
+      var historyWriteQueue = Promise.resolve();
+      var viewOptions = { groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default' };
+      var searchOpen = false;
+      var searchQuery = '';
+      var messageClockTimer = null;
+      var activeSpeech = null;
+      var speechSupported = typeof window.speechSynthesis !== 'undefined'
+        && typeof window.SpeechSynthesisUtterance === 'function';
+      var usagePopover = null;
+      var usagePopoverTrigger = null;
+      var modelPickerPopover = null;
+      var activeSessionView = 'chat';
+      var trajectoryConversationId = null;
+      var trajectorySearch = '';
+      var trajectoryCollapsedTurns = Object.create(null);
+      var trajectorySelectedRowId = null;
+      var trajectoryInspectorTab = 'overview';
+      var assistantProcessUid = 0;
+      var openPopoverKind = null;
+
+      // 用示例回复的助手头像和结构作为消息模板，示例对话本身不再显示。
+      var assistantTemplate = null;
+      var sampleAssistant = thread && thread.querySelector('.assistant-turn');
+      if (sampleAssistant) {
+        assistantTemplate = sampleAssistant.cloneNode(true);
+        var templateBody = assistantTemplate.querySelector('.assistant-body');
+        if (templateBody) templateBody.innerHTML = '';
+        var templateReasoningRow = assistantTemplate.querySelector('.reasoning-row');
+        if (templateReasoningRow) {
+          templateReasoningRow.hidden = true;
+          templateReasoningRow.setAttribute('aria-expanded', 'false');
+        }
+        var templateReasoningBody = assistantTemplate.querySelector('.reasoning-body');
+        if (templateReasoningBody) {
+          templateReasoningBody.hidden = true;
+          templateReasoningBody.textContent = '';
+        }
+      }
+      if (thread) thread.textContent = '';
+      if (sessionList) sessionList.textContent = '';
+
+      function showToast(message) {
+        toast.textContent = message;
+        toast.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toast.hidden = true; }, 2400);
+      }
+
+      function resizeInput() {
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 170) + 'px';
+      }
+
+      function syncSendState() {
+        var busy = chat.busy;
+        sendBtn.disabled = busy || !input.value.trim();
+        sendBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+        var label = busy ? '正在生成回答…' : '发送消息';
+        sendBtn.setAttribute('aria-label', label);
+        sendBtn.title = label;
+        syncModelControlsState();
+      }
+
+      function setView(view, heading) {
+        main.setAttribute('data-view', view);
+        title.textContent = heading;
+        input.placeholder = view === 'welcome'
+          ? '发消息开始对话'
+          : '继续发消息…';
+      }
+
+      function blockWhileBusy() {
+        if (!chat.busy) return false;
+        showToast('正在生成回答，请稍候…');
+        return true;
+      }
+
+      function newId(prefix) {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          return prefix + '-' + window.crypto.randomUUID();
+        }
+        return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      }
+
+      function makeTitle(text) {
+        var value = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+        if (!value) return '新会话';
+        return value.length > 28 ? value.slice(0, 28) + '…' : value;
+      }
+
+      function formatRelativeTime(timestamp) {
+        var diff = Math.max(0, Date.now() - timestamp);
+        if (diff < 60000) return '刚刚';
+        if (diff < 3600000) return Math.floor(diff / 60000) + '分钟';
+        if (diff < 86400000) return Math.floor(diff / 3600000) + '小时';
+        if (diff < 172800000) return '昨天';
+        if (diff < 604800000) return Math.floor(diff / 86400000) + '天';
+        var date = new Date(timestamp);
+        return (date.getMonth() + 1) + '月' + date.getDate() + '日';
+      }
+
+      function formatMessageClock(timestamp, nowValue) {
+        var date = new Date(timestamp);
+        var now = new Date(typeof nowValue === 'number' ? nowValue : Date.now());
+        var clock = String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+        if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+          return clock;
+        }
+        var monthDay = (date.getMonth() + 1) + '月' + date.getDate() + '日';
+        return (date.getFullYear() === now.getFullYear() ? monthDay : date.getFullYear() + '年' + monthDay) + ' ' + clock;
+      }
+
+      function normalizeMessageTime(value) {
+        if (typeof value !== 'number' || !isFinite(value) || value <= 0) return null;
+        return isNaN(new Date(value).getTime()) ? null : value;
+      }
+
+      function normalizeStoredMessage(message) {
+        if (!message || typeof message.content !== 'string') return null;
+        var time = normalizeMessageTime(message.time);
+        if (message.role === 'user') {
+          var userOut = { role: 'user', content: message.content };
+          if (time !== null) userOut.time = time;
+          return userOut;
+        }
+        if (message.role !== 'assistant') return null;
+        var out = { role: 'assistant', content: message.content };
+        if (time !== null) out.time = time;
+        if (typeof message.reasoning === 'string' && message.reasoning) out.reasoning = message.reasoning;
+        if (typeof message.reasoningMs === 'number' && isFinite(message.reasoningMs) && message.reasoningMs >= 0) out.reasoningMs = message.reasoningMs;
+        if (typeof message.finishReason === 'string') out.finishReason = message.finishReason;
+        return out;
+      }
+
+      function normalizeTokenCount(value) {
+        if (typeof value !== 'number' || !isFinite(value) || value < 0) return null;
+        var count = Math.round(value);
+        return count <= 9007199254740991 ? count : null;
+      }
+
+      function normalizeStoredUsage(raw) {
+        if (!isHistoryObject(raw)) return null;
+        var input = normalizeTokenCount(raw.inputTokens);
+        var output = normalizeTokenCount(raw.outputTokens);
+        var total = normalizeTokenCount(raw.totalTokens);
+        if (input === null && output === null && total === null) return null;
+        var usage = {};
+        if (input !== null) usage.inputTokens = input;
+        if (output !== null) usage.outputTokens = output;
+        if (total !== null && (input === null || output === null)) usage.totalTokens = total;
+        var cacheRead = normalizeTokenCount(raw.cacheReadTokens);
+        var cacheWrite = normalizeTokenCount(raw.cacheWriteTokens);
+        var reasoning = normalizeTokenCount(raw.reasoningTokens);
+        if (cacheRead !== null) usage.cacheReadTokens = cacheRead;
+        if (cacheWrite > 0) usage.cacheWriteTokens = cacheWrite;
+        if (reasoning > 0) usage.reasoningTokens = reasoning;
+        return usage;
+      }
+
+      function normalizeUsageFromResult(raw) {
+        if (!isHistoryObject(raw)) return null;
+        var input = normalizeTokenCount(raw.prompt_tokens !== undefined ? raw.prompt_tokens : raw.input_tokens);
+        var output = normalizeTokenCount(raw.completion_tokens !== undefined ? raw.completion_tokens : raw.output_tokens);
+        var total = normalizeTokenCount(raw.total_tokens);
+        if (input === null && output === null) {
+          return total > 0 ? { totalTokens: total } : null;
+        }
+        if ((input || 0) + (output || 0) <= 0) return null;
+        var usage = {};
+        if (input !== null) usage.inputTokens = input;
+        if (output !== null) usage.outputTokens = output;
+        var promptDetails = isHistoryObject(raw.prompt_tokens_details) ? raw.prompt_tokens_details : null;
+        var completionDetails = isHistoryObject(raw.completion_tokens_details) ? raw.completion_tokens_details : null;
+        var cacheRead = normalizeTokenCount(raw.prompt_cache_hit_tokens);
+        if (cacheRead === null && promptDetails) cacheRead = normalizeTokenCount(promptDetails.cached_tokens);
+        var cacheWrite = normalizeTokenCount(raw.prompt_cache_write_tokens);
+        if (cacheWrite === null && promptDetails) {
+          cacheWrite = normalizeTokenCount(promptDetails.cache_creation_input_tokens);
+        }
+        if (cacheWrite === null && promptDetails) cacheWrite = normalizeTokenCount(promptDetails.cache_write_tokens);
+        var reasoning = normalizeTokenCount(raw.reasoning_tokens);
+        if (reasoning === null && completionDetails) reasoning = normalizeTokenCount(completionDetails.reasoning_tokens);
+        if (cacheRead !== null) usage.cacheReadTokens = cacheRead;
+        if (cacheWrite > 0) usage.cacheWriteTokens = cacheWrite;
+        if (reasoning > 0) usage.reasoningTokens = reasoning;
+        return normalizeStoredUsage(usage);
+      }
+
+      function usageTotalTokens(usage) {
+        if (!isHistoryObject(usage)) return 0;
+        if (typeof usage.totalTokens === 'number') return usage.totalTokens;
+        return (usage.inputTokens || 0) + (usage.outputTokens || 0);
+      }
+
+      function getAiModel(id) {
+        for (var i = 0; i < AI_MODELS.length; i++) {
+          if (AI_MODELS[i].id === id) return AI_MODELS[i];
+        }
+        return null;
+      }
+
+      function getAiEffort(id) {
+        for (var i = 0; i < AI_REASONING_EFFORTS.length; i++) {
+          if (AI_REASONING_EFFORTS[i].id === id) return AI_REASONING_EFFORTS[i];
+        }
+        return null;
+      }
+
+      function readAiPreferences() {
+        var preferences = {
+          model: DEFAULT_AI_MODEL,
+          reasoningEffort: DEFAULT_AI_REASONING_EFFORT,
+          theme: 'light',
+          sidebarCollapsed: false,
+          sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+          trajectoryUseActualTime: false,
+          conversationContentWidth: null
+        };
+        try {
+          var stored = JSON.parse(localStorage.getItem(AI_PREFERENCES_KEY) || 'null');
+          if (isHistoryObject(stored)) {
+            if (getAiModel(stored.model)) preferences.model = stored.model;
+            if (getAiEffort(stored.reasoningEffort)) preferences.reasoningEffort = stored.reasoningEffort;
+            if (stored.theme === 'light' || stored.theme === 'dark') preferences.theme = stored.theme;
+            if (typeof stored.sidebarCollapsed === 'boolean') preferences.sidebarCollapsed = stored.sidebarCollapsed;
+            if (typeof stored.sidebarWidth === 'number' && Number.isFinite(stored.sidebarWidth) && stored.sidebarWidth > 0) {
+              preferences.sidebarWidth = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(stored.sidebarWidth)));
+            }
+            if (typeof stored.trajectoryUseActualTime === 'boolean') preferences.trajectoryUseActualTime = stored.trajectoryUseActualTime;
+            if (typeof stored.conversationContentWidth === 'number' && Number.isFinite(stored.conversationContentWidth) && stored.conversationContentWidth > 0) {
+              preferences.conversationContentWidth = stored.conversationContentWidth;
+            }
+          }
+        } catch (error) {}
+        return preferences;
+      }
+
+      function saveAiPreferences() {
+        try {
+          localStorage.setItem(AI_PREFERENCES_KEY, JSON.stringify({
+            model: aiPreferences.model,
+            reasoningEffort: aiPreferences.reasoningEffort,
+            theme: aiPreferences.theme,
+            sidebarCollapsed: aiPreferences.sidebarCollapsed === true,
+            sidebarWidth: (typeof aiPreferences.sidebarWidth === 'number' && Number.isFinite(aiPreferences.sidebarWidth))
+              ? Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(aiPreferences.sidebarWidth)))
+              : SIDEBAR_WIDTH_DEFAULT,
+            trajectoryUseActualTime: aiPreferences.trajectoryUseActualTime === true,
+            conversationContentWidth: (typeof aiPreferences.conversationContentWidth === 'number' && Number.isFinite(aiPreferences.conversationContentWidth) && aiPreferences.conversationContentWidth > 0)
+              ? aiPreferences.conversationContentWidth
+              : null
+          }));
+        } catch (error) {}
+      }
+
+      var chatWidthDrag = null;
+      var chatWidthResizeObserver = null;
+
+      // 与 DSH ConversationWidthControls 相同的解析规则：未手动调过时随列宽自适应
+      // （64%，下限 680、上限 880）；手动值限制在 640 与「列宽 - 176」之间。
+      function resolveChatContentWidth(columnWidth, preference) {
+        var max = Math.max(CHAT_CONTENT_WIDTH_MIN, columnWidth - CHAT_CONTENT_EDGE_BUDGET);
+        if (typeof preference === 'number' && Number.isFinite(preference)) {
+          return Math.min(Math.max(preference, CHAT_CONTENT_WIDTH_MIN), max);
+        }
+        return Math.max(CHAT_CONTENT_DEFAULT_MIN, Math.min(columnWidth * 0.64, CHAT_CONTENT_DEFAULT_MAX));
+      }
+
+      function publishChatContentWidth(width) {
+        main.style.setProperty('--ai-chat-content-width', width + 'px');
+        // 与 DSH 手柄几何一致：两侧留白容不下 24px 留白 + 拖动带 + 24px 安全区时，
+        // 手柄等于不存在。显式 display:none 可避免零宽手柄的发光伪元素把页面撑出横向滚动。
+        var stripWidth = (main.clientWidth - width) / 2 - 24 - 24;
+        conversationWidthHandles.forEach(function (handle) {
+          handle.toggleAttribute('data-unavailable', stripWidth <= 0);
+        });
+      }
+
+      function syncChatContentWidth() {
+        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, aiPreferences.conversationContentWidth));
+      }
+
+      function refreshChatContentWidth() {
+        var preference = chatWidthDrag ? chatWidthDrag.width : aiPreferences.conversationContentWidth;
+        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, preference));
+      }
+
+      function applyChatWidthPointer(event) {
+        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
+        var handle = chatWidthDrag.handle;
+        if (typeof event.clientY === 'number' && Number.isFinite(event.clientY)) {
+          var box = handle.getBoundingClientRect();
+          var pointerY = Math.max(0, Math.min(box.height, event.clientY - box.top));
+          handle.style.setProperty('--ai-width-handle-pointer-y', pointerY + 'px');
+        }
+        if (typeof event.clientX === 'number' && Number.isFinite(event.clientX)) {
+          var dx = event.clientX - chatWidthDrag.appliedX;
+          if (dx !== 0) {
+            chatWidthDrag.appliedX = event.clientX;
+            var outward = chatWidthDrag.side === 'right' ? dx : -dx;
+            // 居中列向两侧同时增长：向外移动 dx，内容宽变化 2dx。
+            chatWidthDrag.width += outward * 2;
+          }
+        }
+        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, chatWidthDrag.width));
+      }
+
+      function beginChatWidthDrag(event) {
+        if (event.button !== 0 || event.isPrimary === false || chatWidthDrag) return;
+        if (main.getAttribute('data-view') !== 'chat' || main.getAttribute('data-conversation-view') !== 'chat') return;
+        var handle = event.currentTarget;
+        var side = handle.getAttribute('data-side');
+        if (side !== 'left' && side !== 'right') return;
+        event.preventDefault();
+        chatWidthDrag = {
+          pointerId: event.pointerId,
+          handle: handle,
+          side: side,
+          originX: event.clientX,
+          appliedX: event.clientX,
+          width: resolveChatContentWidth(main.clientWidth, aiPreferences.conversationContentWidth)
+        };
+        handle.setAttribute('data-dragging', '');
+        document.body.classList.add('chat-width-resizing');
+        try { handle.setPointerCapture(event.pointerId); } catch (error) {}
+        applyChatWidthPointer(event);
+      }
+
+      function moveChatWidthDrag(event) {
+        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
+        if (event.cancelable) event.preventDefault();
+        applyChatWidthPointer(event);
+      }
+
+      function endChatWidthDrag(event) {
+        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
+        // 用抬指坐标结算最后一段位移；只按下不移动时不覆盖已有偏好。
+        applyChatWidthPointer(event);
+        var drag = chatWidthDrag;
+        chatWidthDrag = null;
+        drag.handle.removeAttribute('data-dragging');
+        document.body.classList.remove('chat-width-resizing');
+        try {
+          if (drag.handle.hasPointerCapture(event.pointerId)) drag.handle.releasePointerCapture(event.pointerId);
+        } catch (error) {}
+        if (event.clientX !== drag.originX) {
+          aiPreferences.conversationContentWidth = resolveChatContentWidth(main.clientWidth, drag.width);
+          saveAiPreferences();
+        }
+        syncChatContentWidth();
+      }
+
+      function cancelChatWidthDrag(event) {
+        if (!chatWidthDrag) return;
+        if (event && typeof event.pointerId === 'number' && event.pointerId !== chatWidthDrag.pointerId) return;
+        var drag = chatWidthDrag;
+        chatWidthDrag = null;
+        drag.handle.removeAttribute('data-dragging');
+        document.body.classList.remove('chat-width-resizing');
+        try {
+          if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+        } catch (error) {}
+        // 取消/失去捕获时放弃未提交的宽度，恢复已保存偏好解析出的显示值。
+        syncChatContentWidth();
+      }
+
+      function forwardChatWidthWheel(event) {
+        if (event.ctrlKey || event.deltaY === 0) return;
+        var delta = event.deltaY;
+        if (event.deltaMode === 1) {
+          var lineHeight = parseFloat(window.getComputedStyle(conversationScroll).lineHeight);
+          delta *= Number.isFinite(lineHeight) ? lineHeight : 16;
+        } else if (event.deltaMode === 2) {
+          delta *= conversationScroll.clientHeight;
+        }
+        if (!delta) return;
+        event.preventDefault();
+        conversationScroll.scrollBy({ top: delta });
+      }
+
+      function initConversationWidthControls() {
+        syncChatContentWidth();
+        conversationWidthHandles.forEach(function (handle) {
+          handle.addEventListener('pointerdown', beginChatWidthDrag);
+          handle.addEventListener('lostpointercapture', cancelChatWidthDrag);
+          handle.addEventListener('wheel', forwardChatWidthWheel, { passive: false });
+        });
+        window.addEventListener('pointermove', moveChatWidthDrag);
+        window.addEventListener('pointerup', endChatWidthDrag);
+        window.addEventListener('pointercancel', cancelChatWidthDrag);
+        window.addEventListener('blur', function () { cancelChatWidthDrag(); });
+        window.addEventListener('resize', refreshChatContentWidth);
+        if (typeof ResizeObserver === 'function') {
+          chatWidthResizeObserver = new ResizeObserver(function () { refreshChatContentWidth(); });
+          chatWidthResizeObserver.observe(main);
+        }
+      }
+
+      var sidebarWidthDrag = null;
+
+      function resolveSidebarWidth(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return SIDEBAR_WIDTH_DEFAULT;
+        return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(value)));
+      }
+
+      function publishSidebarWidth(value) {
+        var resolved = resolveSidebarWidth(value);
+        if (appShell) appShell.style.setProperty('--ai-sidebar-width', resolved + 'px');
+        if (sidebarResizeHandle) {
+          sidebarResizeHandle.setAttribute('aria-valuemin', String(SIDEBAR_WIDTH_MIN));
+          sidebarResizeHandle.setAttribute('aria-valuemax', String(SIDEBAR_WIDTH_MAX));
+          sidebarResizeHandle.setAttribute('aria-valuenow', String(resolved));
+        }
+        return resolved;
+      }
+
+      function syncSidebarWidth() {
+        return publishSidebarWidth(aiPreferences.sidebarWidth);
+      }
+
+      function beginSidebarWidthDrag(event) {
+        if (event.button !== 0 || event.isPrimary === false || sidebarWidthDrag) return;
+        if (!sidebarElement || smallScreen.matches || document.body.classList.contains('sidebar-collapsed')) return;
+        event.preventDefault();
+        var startWidth = sidebarElement.getBoundingClientRect().width;
+        sidebarWidthDrag = {
+          pointerId: event.pointerId,
+          handle: event.currentTarget,
+          startX: event.clientX,
+          startWidth: startWidth,
+          width: resolveSidebarWidth(startWidth)
+        };
+        event.currentTarget.setAttribute('data-dragging', '');
+        document.body.classList.add('sidebar-width-resizing');
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch (error) {}
+        publishSidebarWidth(sidebarWidthDrag.width);
+      }
+
+      function applySidebarWidthPointer(drag, event) {
+        if (typeof event.clientX !== 'number' || !Number.isFinite(event.clientX)) return drag.width;
+        drag.width = resolveSidebarWidth(drag.startWidth + event.clientX - drag.startX);
+        publishSidebarWidth(drag.width);
+        return drag.width;
+      }
+
+      function moveSidebarWidthDrag(event) {
+        if (!sidebarWidthDrag || event.pointerId !== sidebarWidthDrag.pointerId) return;
+        if (event.cancelable) event.preventDefault();
+        applySidebarWidthPointer(sidebarWidthDrag, event);
+      }
+
+      function endSidebarWidthDrag(event) {
+        if (!sidebarWidthDrag || event.pointerId !== sidebarWidthDrag.pointerId) return;
+        var drag = sidebarWidthDrag;
+        applySidebarWidthPointer(drag, event);
+        sidebarWidthDrag = null;
+        drag.handle.removeAttribute('data-dragging');
+        document.body.classList.remove('sidebar-width-resizing');
+        try {
+          if (drag.handle.hasPointerCapture(event.pointerId)) drag.handle.releasePointerCapture(event.pointerId);
+        } catch (error) {}
+        if (event.clientX !== drag.startX) {
+          aiPreferences.sidebarWidth = drag.width;
+          saveAiPreferences();
+        }
+        syncSidebarWidth();
+      }
+
+      function cancelSidebarWidthDrag(event) {
+        if (!sidebarWidthDrag) return;
+        if (event && typeof event.pointerId === 'number' && event.pointerId !== sidebarWidthDrag.pointerId) return;
+        var drag = sidebarWidthDrag;
+        sidebarWidthDrag = null;
+        drag.handle.removeAttribute('data-dragging');
+        document.body.classList.remove('sidebar-width-resizing');
+        try {
+          if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+        } catch (error) {}
+        syncSidebarWidth();
+      }
+
+      function adjustSidebarWidthByKeyboard(event) {
+        if (!sidebarResizeHandle || smallScreen.matches || document.body.classList.contains('sidebar-collapsed')) return;
+        var step = event.shiftKey ? 16 : 8;
+        var current = resolveSidebarWidth(aiPreferences.sidebarWidth);
+        var next = current;
+        if (event.key === 'ArrowLeft') next = current - step;
+        else if (event.key === 'ArrowRight') next = current + step;
+        else if (event.key === 'Home') next = SIDEBAR_WIDTH_MIN;
+        else if (event.key === 'End') next = SIDEBAR_WIDTH_MAX;
+        else return;
+        event.preventDefault();
+        next = resolveSidebarWidth(next);
+        if (next === current) return;
+        aiPreferences.sidebarWidth = next;
+        publishSidebarWidth(next);
+        saveAiPreferences();
+      }
+
+      function initSidebarWidthControls() {
+        syncSidebarWidth();
+        if (!sidebarResizeHandle) return;
+        sidebarResizeHandle.addEventListener('pointerdown', beginSidebarWidthDrag);
+        sidebarResizeHandle.addEventListener('lostpointercapture', cancelSidebarWidthDrag);
+        sidebarResizeHandle.addEventListener('keydown', adjustSidebarWidthByKeyboard);
+        window.addEventListener('pointermove', moveSidebarWidthDrag);
+        window.addEventListener('pointerup', endSidebarWidthDrag);
+        window.addEventListener('pointercancel', cancelSidebarWidthDrag);
+        window.addEventListener('blur', function () { cancelSidebarWidthDrag(); });
+      }
+
+      function buildAIRequestOptions(modelId, reasoningEffort) {
+        var options = {
+          model: modelId,
+          max_tokens: 32768,
+          thinking: { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' },
+          stream_options: { include_usage: true }
+        };
+        if (reasoningEffort !== 'off') options.reasoning_effort = reasoningEffort;
+        return options;
+      }
+
+      function isHistoryObject(value) {
+        return !!value && typeof value === 'object' && !Array.isArray(value);
+      }
+
+      function normalizeTurnEndReason(reason) {
+        if (!isHistoryObject(reason)) return null;
+        if (reason.kind === 'completed' || reason.kind === 'max-tokens') return { kind: reason.kind };
+        if (reason.kind !== 'error' || !isHistoryObject(reason.error) || typeof reason.error.message !== 'string') return null;
+        var error = { message: reason.error.message };
+        if (typeof reason.error.code === 'string' && reason.error.code) error.code = reason.error.code;
+        return { kind: 'error', error: error };
+      }
+
+      function normalizeConversationEvents(rawEvents) {
+        if (!Array.isArray(rawEvents) || !rawEvents.length) return null;
+        var events = [];
+        for (var index = 0; index < rawEvents.length; index++) {
+          var event = rawEvents[index];
+          if (!isHistoryObject(event) || event.seq !== index || typeof event.type !== 'string'
+            || normalizeMessageTime(event.time) === null || !isHistoryObject(event.data)) return null;
+          var data = event.data;
+          var clean;
+          if (event.type === 'turn/start') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            clean = { turn: data.turn };
+            if (data.timed === true) clean.timed = true;
+          } else if (event.type === 'request/config') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0 || !getAiModel(data.model) || !getAiEffort(data.reasoningEffort)) return null;
+            clean = { turn: data.turn, model: data.model, reasoningEffort: data.reasoningEffort };
+          } else if (event.type === 'system/message') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0 || typeof data.text !== 'string' || !data.text) return null;
+            clean = { turn: data.turn, text: data.text };
+          } else if (event.type === 'context/inject') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0 || data.source !== 'history'
+              || !Number.isInteger(data.count) || data.count < 0) return null;
+            clean = { turn: data.turn, source: 'history', count: data.count };
+          } else if (event.type === 'user/message') {
+            if (typeof data.content !== 'string') return null;
+            clean = { content: data.content };
+            if (data.timeKnown === false) clean.timeKnown = false;
+          } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            if (typeof data.content !== 'string' || !Number.isInteger(data.turn) || data.turn <= 0) return null;
+            clean = {
+              turn: data.turn,
+              step: Number.isInteger(data.step) && data.step > 0 ? data.step : 1,
+              content: data.content
+            };
+            if (data.timeKnown === false) clean.timeKnown = false;
+            if (typeof data.reasoning === 'string' && data.reasoning) clean.reasoning = data.reasoning;
+            if (typeof data.reasoningMs === 'number' && isFinite(data.reasoningMs) && data.reasoningMs >= 0) clean.reasoningMs = data.reasoningMs;
+            if (typeof data.decodeMs === 'number' && isFinite(data.decodeMs) && data.decodeMs >= 0) clean.decodeMs = data.decodeMs;
+            if (typeof data.finishReason === 'string' && data.finishReason) clean.finishReason = data.finishReason;
+            if (event.type === 'assistant/message') {
+              var usage = normalizeStoredUsage(data.usage);
+              if (usage) clean.usage = usage;
+            }
+          } else if (event.type === 'model/switch') {
+            if (typeof data.from !== 'string' || !data.from || typeof data.to !== 'string' || !data.to
+              || typeof data.fromName !== 'string' || !data.fromName || typeof data.toName !== 'string' || !data.toName) return null;
+            clean = { from: data.from, to: data.to, fromName: data.fromName, toName: data.toName };
+          } else if (event.type === 'llm/retry') {
+            if (typeof data.retryId !== 'string' || !data.retryId || data.mode !== 'normal'
+              || !Number.isInteger(data.turn) || data.turn <= 0
+              || !Number.isInteger(data.step) || data.step <= 0
+              || !Number.isInteger(data.retry) || data.retry < 1
+              || !Number.isInteger(data.maxRetries) || data.maxRetries < 0
+              || typeof data.delayMs !== 'number' || !isFinite(data.delayMs) || data.delayMs < 0
+              || !isHistoryObject(data.failure) || typeof data.failure.code !== 'string' || !data.failure.code
+              || typeof data.failure.message !== 'string') return null;
+            var retryFailure = { code: data.failure.code, message: data.failure.message };
+            if (typeof data.failure.status === 'number' && isFinite(data.failure.status)) retryFailure.status = data.failure.status;
+            if (typeof data.failure.providerRetryAfterMs === 'number' && isFinite(data.failure.providerRetryAfterMs) && data.failure.providerRetryAfterMs > 0) {
+              retryFailure.providerRetryAfterMs = data.failure.providerRetryAfterMs;
+            }
+            clean = {
+              retryId: data.retryId,
+              turn: data.turn,
+              step: data.step,
+              mode: 'normal',
+              retry: data.retry,
+              maxRetries: data.maxRetries,
+              delayMs: data.delayMs,
+              failure: retryFailure
+            };
+          } else if (event.type === 'llm/retry-started') {
+            if (typeof data.retryId !== 'string' || !data.retryId
+              || !Number.isInteger(data.turn) || data.turn <= 0
+              || !Number.isInteger(data.step) || data.step <= 0
+              || !Number.isInteger(data.retry) || data.retry < 1) return null;
+            clean = { retryId: data.retryId, turn: data.turn, step: data.step, retry: data.retry };
+          } else if (event.type === 'turn/end') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            var reason = normalizeTurnEndReason(data.reason);
+            if (!reason) return null;
+            clean = { turn: data.turn, reason: reason };
+          } else {
+            return null;
+          }
+          events.push({ type: event.type, seq: event.seq, time: event.time, data: clean });
+        }
+        return events;
+      }
+
+      function deriveMessagesFromEvents(events) {
+        var messages = [];
+        var attempts = Object.create(null);
+        var assistantsByTurn = Object.create(null);
+        var turnStarts = Object.create(null);
+        var turnConfigs = Object.create(null);
+        var turnContexts = Object.create(null);
+        var turnPrompts = Object.create(null);
+        var hasEarlierPrompt = false;
+        for (var index = 0; index < events.length; index++) {
+          var event = events[index];
+          var data = event.data;
+          if (event.type === 'turn/start') {
+            turnStarts[data.turn] = { time: event.time, timed: data.timed === true };
+          } else if (event.type === 'request/config') {
+            turnConfigs[data.turn] = { model: data.model, reasoningEffort: data.reasoningEffort };
+          } else if (event.type === 'system/message') {
+            turnPrompts[data.turn] = { text: data.text, update: hasEarlierPrompt };
+            hasEarlierPrompt = true;
+          } else if (event.type === 'context/inject') {
+            turnContexts[data.turn] = { source: data.source, count: data.count };
+          } else if (event.type === 'user/message') {
+            var user = { role: 'user', content: data.content };
+            if (data.timeKnown !== false) user.time = event.time;
+            messages.push(user);
+          } else if (event.type === 'assistant/message') {
+            var assistant = { role: 'assistant', content: data.content, turn: data.turn };
+            if (data.timeKnown !== false) assistant.time = event.time;
+            assistant.model = turnConfigs[data.turn] ? turnConfigs[data.turn].model : DEFAULT_AI_MODEL;
+            assistant.reasoningEffort = turnConfigs[data.turn] ? turnConfigs[data.turn].reasoningEffort : DEFAULT_AI_REASONING_EFFORT;
+            if (data.reasoning) assistant.reasoning = data.reasoning;
+            if (typeof data.reasoningMs === 'number') assistant.reasoningMs = data.reasoningMs;
+            if (typeof data.decodeMs === 'number') assistant.decodeMs = data.decodeMs;
+            if (data.finishReason) assistant.finishReason = data.finishReason;
+            if (data.usage) assistant.usage = data.usage;
+            if (turnPrompts[data.turn]) {
+              assistant.systemPrompt = turnPrompts[data.turn].text;
+              if (turnPrompts[data.turn].update) assistant.systemPromptUpdate = true;
+            }
+            if (turnContexts[data.turn]) assistant.contextInjection = {
+              source: turnContexts[data.turn].source,
+              count: turnContexts[data.turn].count
+            };
+            messages.push(assistant);
+            assistantsByTurn[data.turn] = assistant;
+          } else if (event.type === 'assistant/attempt') {
+            var attempt = { content: data.content };
+            if (data.reasoning) attempt.reasoning = data.reasoning;
+            if (typeof data.reasoningMs === 'number') attempt.reasoningMs = data.reasoningMs;
+            if (data.finishReason) attempt.finishReason = data.finishReason;
+            attempts[data.turn] = attempt;
+          } else if (event.type === 'model/switch') {
+            var modelSwitch = '切换模型 ' + data.fromName + '→' + data.toName;
+            messages.push({
+              role: 'model-switch',
+              content: modelSwitch,
+              time: event.time,
+              from: data.from,
+              to: data.to,
+              fromName: data.fromName,
+              toName: data.toName
+            });
+          } else if (event.type === 'turn/end' && data.reason.kind === 'error') {
+            var failedAttempt = attempts[data.turn] || { content: '' };
+            var failed = {
+              role: 'assistant',
+              turn: data.turn,
+              content: failedAttempt.content,
+              time: event.time,
+              error: { message: data.reason.error.message }
+            };
+            failed.model = turnConfigs[data.turn] ? turnConfigs[data.turn].model : DEFAULT_AI_MODEL;
+            failed.reasoningEffort = turnConfigs[data.turn] ? turnConfigs[data.turn].reasoningEffort : DEFAULT_AI_REASONING_EFFORT;
+            failed.turnStatus = 'error';
+            var failedStart = turnStarts[data.turn];
+            if (failedStart && failedStart.timed) failed.turnDurationMs = Math.max(0, event.time - failedStart.time);
+            if (data.reason.error.code) failed.error.code = data.reason.error.code;
+            if (failedAttempt.reasoning) failed.reasoning = failedAttempt.reasoning;
+            if (typeof failedAttempt.reasoningMs === 'number') failed.reasoningMs = failedAttempt.reasoningMs;
+            if (failedAttempt.finishReason) failed.finishReason = failedAttempt.finishReason;
+            if (data.usage) failed.usage = data.usage;
+            if (turnPrompts[data.turn]) {
+              failed.systemPrompt = turnPrompts[data.turn].text;
+              if (turnPrompts[data.turn].update) failed.systemPromptUpdate = true;
+            }
+            if (turnContexts[data.turn]) failed.contextInjection = {
+              source: turnContexts[data.turn].source,
+              count: turnContexts[data.turn].count
+            };
+            messages.push(failed);
+            delete attempts[data.turn];
+          } else if (event.type === 'turn/end' && data.reason.kind === 'max-tokens') {
+            var target = assistantsByTurn[data.turn];
+            if (target) {
+              target.maxTokens = true;
+              target.turnStatus = 'completed';
+              var start = turnStarts[data.turn];
+              if (start && start.timed) target.turnDurationMs = Math.max(0, event.time - start.time);
+            }
+          } else if (event.type === 'turn/end' && data.reason.kind === 'completed') {
+            var completed = assistantsByTurn[data.turn];
+            if (completed) {
+              completed.turnStatus = 'completed';
+              var completedStart = turnStarts[data.turn];
+              if (completedStart && completedStart.timed) {
+                completed.turnDurationMs = Math.max(0, event.time - completedStart.time);
+              }
+            }
+          }
+        }
+        return messages;
+      }
+
+      function appendConversationEvent(conversation, type, data, time) {
+        if (!Array.isArray(conversation.events)) conversation.events = [];
+        var event = { type: type, seq: conversation.events.length, time: time, data: data };
+        conversation.events.push(event);
+        conversation.messages = deriveMessagesFromEvents(conversation.events);
+        return event;
+      }
+
+      function nextConversationTurn(conversation) {
+        var next = 0;
+        (conversation.events || []).forEach(function (event) {
+          if (event.data && typeof event.data.turn === 'number' && event.data.turn > next) next = event.data.turn;
+        });
+        return next + 1;
+      }
+
+      function migrateLegacyConversationEvents(item) {
+        if (!Array.isArray(item.messages)) return null;
+        var legacyMessages = [];
+        item.messages.forEach(function (message) {
+          var normalized = normalizeStoredMessage(message);
+          if (normalized) legacyMessages.push(normalized);
+        });
+        if (!legacyMessages.length) return null;
+        var fallbackTime = normalizeMessageTime(Number(item.updatedAt))
+          || normalizeMessageTime(Number(item.createdAt)) || Date.now();
+        var events = [];
+        var turn = 0;
+        var openTurn = false;
+        var lastTime = fallbackTime;
+        var lastAssistant = null;
+        function addEvent(type, time, data) {
+          events.push({ type: type, seq: events.length, time: time, data: data });
+        }
+        function closeTurn() {
+          if (!openTurn) return;
+          var reason = lastAssistant && (lastAssistant.finishReason === 'length' || lastAssistant.finishReason === 'max_tokens')
+            ? { kind: 'max-tokens' }
+            : { kind: 'completed' };
+          addEvent('turn/end', lastTime, { turn: turn, reason: reason });
+          openTurn = false;
+          lastAssistant = null;
+        }
+        legacyMessages.forEach(function (message) {
+          var knownTime = normalizeMessageTime(message.time);
+          var eventTime = knownTime === null ? lastTime : knownTime;
+          if (message.role === 'user') {
+            closeTurn();
+            turn += 1;
+            openTurn = true;
+            addEvent('turn/start', eventTime, { turn: turn });
+            var userData = { content: message.content };
+            if (knownTime === null) userData.timeKnown = false;
+            addEvent('user/message', eventTime, userData);
+          } else {
+            if (!openTurn) {
+              turn += 1;
+              openTurn = true;
+              addEvent('turn/start', eventTime, { turn: turn });
+            }
+            var assistantData = { turn: turn, step: 1, content: message.content };
+            if (message.reasoning) assistantData.reasoning = message.reasoning;
+            if (typeof message.reasoningMs === 'number') assistantData.reasoningMs = message.reasoningMs;
+            if (message.finishReason) assistantData.finishReason = message.finishReason;
+            if (knownTime === null) assistantData.timeKnown = false;
+            addEvent('assistant/message', eventTime, assistantData);
+            lastAssistant = message;
+          }
+          if (eventTime > lastTime) lastTime = eventTime;
+        });
+        closeTurn();
+        return events;
+      }
+
+      // 题库/AI 页面前端 IndexedDB 可用性探测（来自用户提供的探测代码）。
+      // 用随机库试开一次，避免受同名旧库或业务库影响；超时、被阻止、异常都视为不可用。
+      function checkIndexedDBUsable(timeout = 3000) {
+        return new Promise((resolve) => {
+          if (typeof window === 'undefined' || !window.indexedDB) {
+            return resolve({ supported: false, reason: 'no-indexedDB-object' });
+          }
+
+          let settled = false;
+          const done = (result) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+          };
+
+          // 超时保护：某些环境 open 既不成功也不报错
+          const timer = setTimeout(() => {
+            done({ supported: false, reason: 'timeout' });
+          }, timeout);
+
+          let request;
+          try {
+            // 用一个随机库名，避免和业务库冲突
+            const dbName = `__idb_probe_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+            request = window.indexedDB.open(dbName, 1);
+          } catch (e) {
+            clearTimeout(timer);
+            return done({ supported: false, reason: 'open-threw', error: e });
+          }
+
+          request.onerror = () => {
+            clearTimeout(timer);
+            done({ supported: false, reason: 'open-error', error: request.error });
+          };
+
+          request.onblocked = () => {
+            clearTimeout(timer);
+            done({ supported: false, reason: 'blocked' });
+          };
+
+          request.onsuccess = () => {
+            clearTimeout(timer);
+            const db = request.result;
+            // 清理探测库，避免遗留
+            try {
+              db.close();
+              window.indexedDB.deleteDatabase(db.name);
+            } catch (_) {}
+            done({ supported: true, reason: 'ok' });
+          };
+        });
+      }
+
+      function buildHistoryStorageRecord() {
+        return {
+          version: HISTORY_VERSION,
+          savedAt: Date.now(),
+          workspaces: workspaces.map(function (workspace) {
+            return {
+              id: workspace.id,
+              name: workspace.name,
+              createdAt: workspace.createdAt,
+              collapsed: !!workspace.collapsed,
+              parentId: workspace.parentId || null
+            };
+          }),
+          conversations: conversations.map(function (conversation) {
+            return {
+              id: conversation.id,
+              workspaceId: conversation.workspaceId,
+              title: conversation.title,
+              createdAt: conversation.createdAt,
+              updatedAt: conversation.updatedAt,
+              archived: !!conversation.archived,
+              pinned: !!conversation.pinned,
+              unread: !!conversation.unread,
+              events: Array.isArray(conversation.events) ? conversation.events : []
+            };
+          }),
+          activeWorkspaceId: activeWorkspaceId,
+          activeConversationId: chat.activeId,
+          view: {
+            groupBy: viewOptions.groupBy,
+            orderBy: viewOptions.orderBy,
+            archivedFilter: viewOptions.archivedFilter
+          }
+        };
+      }
+
+      function expandHistoryStorageRecord(record) {
+        if (!isHistoryObject(record) || record.v !== 3
+          || !Array.isArray(record.w) || !Array.isArray(record.c)) return null;
+        var loadedWorkspaces = record.w.filter(Array.isArray).map(function (item) {
+          return {
+            id: item[0], name: item[1], createdAt: item[2],
+            collapsed: item[3] === 1, parentId: typeof item[4] === 'string' ? item[4] : null
+          };
+        });
+        var loadedConversations = record.c.filter(Array.isArray).map(function (item) {
+          var flags = typeof item[5] === 'number' ? item[5] : 0;
+          return {
+            id: item[0], workspaceId: item[1], title: item[2], createdAt: item[3], updatedAt: item[4],
+            archived: !!(flags & 1), pinned: !!(flags & 2), unread: !!(flags & 4),
+            events: Array.isArray(item[6]) ? item[6] : []
+          };
+        });
+        var view = { groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default' };
+        if (Array.isArray(record.o)) {
+          if (record.o[0] === 'flat' || record.o[0] === 'workspace-tree') view.groupBy = record.o[0];
+          if (record.o[1] === 'manual') view.orderBy = 'manual';
+          if (record.o[2] === 'show' || record.o[2] === 'only') view.archivedFilter = record.o[2];
+        }
+        return {
+          version: 3,
+          workspaces: loadedWorkspaces,
+          conversations: loadedConversations,
+          activeWorkspaceId: typeof record.aw === 'string' ? record.aw : null,
+          activeConversationId: typeof record.ac === 'string' ? record.ac : null,
+          view: view
+        };
+      }
+
+      // v3 was compressed (LZString UTF-16) and is decoded only to migrate old
+      // history. Current records are readable JSON and never use this path.
+      function decodeCompressedHistoryStorage(raw) {
+        if (typeof raw !== 'string' || raw.indexOf(LEGACY_COMPRESSED_PREFIX) !== 0) return null;
+        if (!window.LZString || typeof window.LZString.decompressFromUTF16 !== 'function') return null;
+        var json = window.LZString.decompressFromUTF16(raw.slice(LEGACY_COMPRESSED_PREFIX.length));
+        if (!json) return null;
+        try {
+          var decoded = expandHistoryStorageRecord(JSON.parse(json));
+          return decoded && decoded.version === 3 ? decoded : null;
+        } catch (error) {
+          return null;
+        }
+      }
+
+      function readHistoryState(indexedDbRecord) {
+        function initialState() {
+          return {
+            workspaces: [{ id: DEFAULT_WORKSPACE_ID, name: '默认工作区', createdAt: Date.now(), collapsed: false, parentId: null }],
+            conversations: [],
+            activeWorkspaceId: DEFAULT_WORKSPACE_ID,
+            activeConversationId: null,
+            view: { groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default' }
+          };
+        }
+        var data = indexedDbRecord || null;
+        var sourceKey = data ? HISTORY_IDB_RECORD_KEY : null;
+        try {
+          if (!data) {
+            var sources = [
+              { key: HISTORY_KEY, version: HISTORY_VERSION, compressed: false },
+              { key: HISTORY_V3_KEY, version: 3, compressed: true },
+              { key: HISTORY_V2_KEY, version: 2, compressed: false },
+              { key: LEGACY_HISTORY_KEY, version: 1, compressed: false }
+            ];
+            for (var sourceIndex = 0; sourceIndex < sources.length && !data; sourceIndex++) {
+              var source = sources[sourceIndex];
+              var raw = localStorage.getItem(source.key);
+              if (!raw) continue;
+              var decoded = null;
+              if (source.compressed) {
+                decoded = decodeCompressedHistoryStorage(raw);
+              } else {
+                try { decoded = JSON.parse(raw); } catch (error) { decoded = null; }
+              }
+              if (decoded && decoded.version === source.version) {
+                data = decoded;
+                sourceKey = source.key;
+              }
+            }
+          }
+        } catch (error) {
+          return initialState();
+        }
+        if (!data) return initialState();
+        var legacyStorage = data.version === 1;
+
+        var loadedWorkspaces = [];
+        var seenWorkspaces = Object.create(null);
+        if (Array.isArray(data.workspaces)) {
+          data.workspaces.forEach(function (workspace) {
+            if (!workspace || typeof workspace.id !== 'string' || !workspace.id || seenWorkspaces[workspace.id]) return;
+            var name = typeof workspace.name === 'string' && workspace.name.trim()
+              ? workspace.name.trim().slice(0, 40)
+              : '未命名工作区';
+            var createdAt = Number(workspace.createdAt) > 0 ? Number(workspace.createdAt) : Date.now();
+            seenWorkspaces[workspace.id] = true;
+            loadedWorkspaces.push({
+              id: workspace.id,
+              name: name,
+              createdAt: createdAt,
+              collapsed: !!workspace.collapsed,
+              parentId: typeof workspace.parentId === 'string' ? workspace.parentId : null
+            });
+          });
+        }
+        if (!loadedWorkspaces.length) {
+          loadedWorkspaces.unshift({ id: DEFAULT_WORKSPACE_ID, name: '默认工作区', createdAt: Date.now(), collapsed: false, parentId: null });
+          seenWorkspaces[DEFAULT_WORKSPACE_ID] = true;
+        }
+        loadedWorkspaces.sort(function (a, b) { return a.createdAt - b.createdAt; });
+        loadedWorkspaces.forEach(function (workspace) {
+          var parentId = workspace.parentId;
+          if (!parentId || parentId === workspace.id || !seenWorkspaces[parentId]) {
+            workspace.parentId = null;
+            return;
+          }
+          var chain = Object.create(null);
+          var cursor = parentId;
+          while (cursor) {
+            if (cursor === workspace.id || chain[cursor]) {
+              workspace.parentId = null;
+              break;
+            }
+            chain[cursor] = true;
+            var parentWorkspace = null;
+            for (var k = 0; k < loadedWorkspaces.length; k++) {
+              if (loadedWorkspaces[k].id === cursor) { parentWorkspace = loadedWorkspaces[k]; break; }
+            }
+            cursor = parentWorkspace ? parentWorkspace.parentId : null;
+          }
+        });
+
+        var loadedConversations = [];
+        var seenConversations = Object.create(null);
+        if (Array.isArray(data.conversations)) {
+          data.conversations.forEach(function (item) {
+            if (!item || typeof item.id !== 'string' || !item.id || seenConversations[item.id]) return;
+            var events = legacyStorage ? migrateLegacyConversationEvents(item) : normalizeConversationEvents(item.events);
+            if (!events) return;
+            var messages = deriveMessagesFromEvents(events);
+            if (!messages.length) return;
+            var fallbackWorkspaceId = loadedWorkspaces[0] ? loadedWorkspaces[0].id : DEFAULT_WORKSPACE_ID;
+            var workspaceId = seenWorkspaces[item.workspaceId] ? item.workspaceId : fallbackWorkspaceId;
+            var firstUser = null;
+            for (var i = 0; i < messages.length; i++) {
+              if (messages[i].role === 'user') { firstUser = messages[i]; break; }
+            }
+            var title = typeof item.title === 'string' && item.title.trim()
+              ? item.title.trim().slice(0, 60)
+              : makeTitle(firstUser ? firstUser.content : '');
+            var createdAt = Number(item.createdAt) > 0 ? Number(item.createdAt) : Date.now();
+            var updatedAt = Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
+            var archived = !!item.archived;
+            seenConversations[item.id] = true;
+            loadedConversations.push({
+              id: item.id,
+              workspaceId: workspaceId,
+              title: title || '新会话',
+              createdAt: createdAt,
+              updatedAt: updatedAt,
+              archived: archived,
+              pinned: !archived && !!item.pinned,
+              unread: !archived && !!item.unread,
+              events: events,
+              messages: messages
+            });
+          });
+        }
+
+        var fallbackWorkspaceId = loadedWorkspaces[0] ? loadedWorkspaces[0].id : DEFAULT_WORKSPACE_ID;
+        var activeWorkspace = seenWorkspaces[data.activeWorkspaceId] ? data.activeWorkspaceId : fallbackWorkspaceId;
+        var activeConversation = null;
+        if (typeof data.activeConversationId === 'string') {
+          for (var j = 0; j < loadedConversations.length; j++) {
+            if (loadedConversations[j].id === data.activeConversationId) {
+              activeConversation = loadedConversations[j];
+              break;
+            }
+          }
+        }
+        if (activeConversation) activeWorkspace = activeConversation.workspaceId;
+        if (activeConversation && activeConversation.archived) activeConversation = null;
+        var view = { groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default' };
+        if (data.view && (data.view.groupBy === 'flat' || data.view.groupBy === 'workspace-tree')) view.groupBy = data.view.groupBy;
+        if (data.view && data.view.orderBy === 'manual') view.orderBy = 'manual';
+        if (data.view && (data.view.archivedFilter === 'show' || data.view.archivedFilter === 'only')) view.archivedFilter = data.view.archivedFilter;
+        return {
+          workspaces: loadedWorkspaces,
+          conversations: loadedConversations,
+          activeWorkspaceId: activeWorkspace,
+          activeConversationId: activeConversation ? activeConversation.id : null,
+          view: view,
+          migratedFromLegacy: legacyStorage,
+          migrationKey: sourceKey && sourceKey !== HISTORY_KEY && sourceKey !== HISTORY_IDB_RECORD_KEY ? sourceKey : null,
+          sourceKey: sourceKey,
+          savedAt: Number(data.savedAt) > 0 ? Number(data.savedAt) : 0
+        };
+      }
+
+      function warnHistoryStorageFailure() {
+        if (historyStorageWarned) return;
+        historyStorageWarned = true;
+        showToast('无法保存会话历史：浏览器存储不可用或空间不足。');
+      }
+
+      function saveHistoryRecordToLocalStorage(record) {
+        try {
+          var json = JSON.stringify(record);
+          if (typeof json !== 'string' || !json) throw new Error('history serialization failed');
+          localStorage.setItem(HISTORY_KEY, json);
+          return true;
+        } catch (error) {
+          warnHistoryStorageFailure();
+          return false;
+        }
+      }
+
+      function removeLegacyLocalHistoryRecords() {
+        try {
+          localStorage.removeItem(HISTORY_V3_KEY);
+          localStorage.removeItem(HISTORY_V2_KEY);
+          localStorage.removeItem(LEGACY_HISTORY_KEY);
+        } catch (error) {
+          // The current record is already saved; leftover old records are ignored on the next read.
+        }
+      }
+
+      function removeAllLocalHistoryRecords() {
+        try {
+          localStorage.removeItem(HISTORY_KEY);
+          localStorage.removeItem(HISTORY_V3_KEY);
+          localStorage.removeItem(HISTORY_V2_KEY);
+          localStorage.removeItem(LEGACY_HISTORY_KEY);
+        } catch (error) {
+          // The IndexedDB copy is already committed; an unreadable localStorage entry is harmless.
+        }
+      }
+
+      function openHistoryDatabase() {
+        return new Promise(function (resolve, reject) {
+          if (!window.indexedDB) { reject(new Error('IndexedDB unavailable')); return; }
+          var settled = false;
+          var timer = setTimeout(function () {
+            if (settled) return;
+            settled = true;
+            reject(new Error('IndexedDB open timeout'));
+          }, 3000);
+          var request;
+          try {
+            request = window.indexedDB.open(HISTORY_IDB_NAME, HISTORY_IDB_VERSION);
+          } catch (error) {
+            clearTimeout(timer);
+            reject(error);
+            return;
+          }
+          request.onupgradeneeded = function () {
+            var db = request.result;
+            if (!db.objectStoreNames.contains(HISTORY_IDB_STORE)) db.createObjectStore(HISTORY_IDB_STORE);
+          };
+          request.onerror = function () {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(request.error || new Error('IndexedDB open failed'));
+          };
+          request.onblocked = function () {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error('IndexedDB open blocked'));
+          };
+          request.onsuccess = function () {
+            if (settled) {
+              try { request.result.close(); } catch (error) {}
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            var db = request.result;
+            db.onversionchange = function () {
+              try { db.close(); } catch (error) {}
+              if (historyDatabase === db) historyDatabase = null;
+            };
+            resolve(db);
+          };
+        });
+      }
+
+      function readHistoryDatabaseRecord(db) {
+        return new Promise(function (resolve, reject) {
+          if (!db) { reject(new Error('IndexedDB is not open')); return; }
+          var transaction, request, value;
+          try {
+            transaction = db.transaction(HISTORY_IDB_STORE, 'readonly');
+            request = transaction.objectStore(HISTORY_IDB_STORE).get(HISTORY_IDB_RECORD_KEY);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          var finished = false;
+          function fail(error) {
+            if (finished) return;
+            finished = true;
+            reject(error);
+          }
+          request.onsuccess = function () { value = request.result; };
+          request.onerror = function () { fail(request.error || new Error('IndexedDB history read failed')); };
+          transaction.oncomplete = function () {
+            if (finished) return;
+            finished = true;
+            resolve(value);
+          };
+          transaction.onerror = function () { fail(transaction.error || request.error || new Error('IndexedDB history read failed')); };
+          transaction.onabort = function () { fail(transaction.error || new Error('IndexedDB history read aborted')); };
+        });
+      }
+
+      function writeHistoryDatabaseRecord(db, historyRecord) {
+        return new Promise(function (resolve, reject) {
+          if (!db) { reject(new Error('IndexedDB is not open')); return; }
+          var transaction;
+          try {
+            transaction = db.transaction(HISTORY_IDB_STORE, 'readwrite');
+            transaction.objectStore(HISTORY_IDB_STORE).put({
+              schemaVersion: 1,
+              savedAt: Date.now(),
+              history: historyRecord
+            }, HISTORY_IDB_RECORD_KEY);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          var finished = false;
+          function fail(error) {
+            if (finished) return;
+            finished = true;
+            reject(error);
+          }
+          transaction.oncomplete = function () {
+            if (finished) return;
+            finished = true;
+            resolve(true);
+          };
+          transaction.onerror = function () { fail(transaction.error || new Error('IndexedDB history write failed')); };
+          transaction.onabort = function () { fail(transaction.error || new Error('IndexedDB history write aborted')); };
+        });
+      }
+
+      function extractIndexedDbHistoryRecord(value) {
+        if (!value || typeof value !== 'object') return null;
+        var record = value.schemaVersion === 1 && value.history && typeof value.history === 'object'
+          ? value.history
+          : value;
+        if (!record || record.version !== HISTORY_VERSION || !Array.isArray(record.workspaces) || !Array.isArray(record.conversations)) return null;
+        return record;
+      }
+
+      function fallbackHistoryStorageToLocalStorage() {
+        if (historyDatabase) {
+          try { historyDatabase.close(); } catch (error) {}
+          historyDatabase = null;
+        }
+        historyStorageBackend = 'localstorage';
+        try {
+          return saveHistoryRecordToLocalStorage(buildHistoryStorageRecord());
+        } catch (error) {
+          warnHistoryStorageFailure();
+          return false;
+        }
+      }
+
+      function queueHistoryRecordToIndexedDatabase(historyRecord) {
+        historyWriteQueue = historyWriteQueue.then(function () {
+          if (historyStorageBackend !== 'indexeddb') return false;
+          return writeHistoryDatabaseRecord(historyDatabase, historyRecord).then(function () {
+            return true;
+          }, function () {
+            // 写入失败（配额、连接失效、序列化错误等）时保留当前完整状态到 localStorage。
+            fallbackHistoryStorageToLocalStorage();
+            return false;
+          });
+        });
+        return historyWriteQueue;
+      }
+
+      function saveHistoryState() {
+        var record;
+        try {
+          record = buildHistoryStorageRecord();
+        } catch (error) {
+          warnHistoryStorageFailure();
+          return false;
+        }
+        if (historyStorageBackend === 'indexeddb') {
+          queueHistoryRecordToIndexedDatabase(record);
+          return true;
+        }
+        if (historyStorageBackend === 'localstorage') return saveHistoryRecordToLocalStorage(record);
+        return false;
+      }
+
+      async function loadHistoryStateForBoot() {
+        var probe;
+        try {
+          probe = await checkIndexedDBUsable(3000);
+        } catch (error) {
+          probe = { supported: false, reason: 'probe-rejected' };
+        }
+        if (!probe.supported) {
+          historyStorageBackend = 'localstorage';
+          return { state: readHistoryState(), migrateToIndexedDB: false };
+        }
+        try {
+          historyDatabase = await openHistoryDatabase();
+          var dbValue = await readHistoryDatabaseRecord(historyDatabase);
+          var indexedRecord = extractIndexedDbHistoryRecord(dbValue);
+          var localState = readHistoryState();
+          if (indexedRecord) {
+            historyStorageBackend = 'indexeddb';
+            var indexedSavedAt = Number(dbValue && dbValue.savedAt) || Number(indexedRecord.savedAt) || 0;
+            // IndexedDB 主存储成功后 localStorage 会被清空；若它再次出现，只可能是 IDB 不可用期间
+            // 的回退写入。带 savedAt 且确实更新的本地记录优先并补写回 IDB，避免恢复时丢新数据。
+            if (localState.sourceKey === HISTORY_KEY && Number(localState.savedAt) > indexedSavedAt) {
+              return { state: localState, migrateToIndexedDB: true };
+            }
+            removeAllLocalHistoryRecords();
+            return { state: readHistoryState(indexedRecord), migrateToIndexedDB: false };
+          }
+          historyStorageBackend = 'indexeddb';
+          return { state: localState, migrateToIndexedDB: !!localState.sourceKey };
+        } catch (error) {
+          if (historyDatabase) {
+            try { historyDatabase.close(); } catch (closeError) {}
+            historyDatabase = null;
+          }
+          historyStorageBackend = 'localstorage';
+          return { state: readHistoryState(), migrateToIndexedDB: false };
+        }
+      }
+
+      function getWorkspace(id) {
+        for (var i = 0; i < workspaces.length; i++) {
+          if (workspaces[i].id === id) return workspaces[i];
+        }
+        return null;
+      }
+
+      function getActiveWorkspace() {
+        return getWorkspace(activeWorkspaceId) || workspaces[0] || { id: DEFAULT_WORKSPACE_ID, name: '默认工作区' };
+      }
+
+      function getWorkspaceName(id) {
+        var workspace = getWorkspace(id);
+        return workspace ? workspace.name : '默认工作区';
+      }
+
+      function getActiveConversation() {
+        for (var i = 0; i < conversations.length; i++) {
+          if (conversations[i].id === chat.activeId) return conversations[i];
+        }
+        return null;
+      }
+
+      function getConversation(id) {
+        for (var i = 0; i < conversations.length; i++) {
+          if (conversations[i].id === id) return conversations[i];
+        }
+        return null;
+      }
+
+      function updateWorkspaceContext() {
+        var workspace = getActiveWorkspace();
+        if (contextTitle) contextTitle.textContent = workspace.name;
+        if (workspacePickerBtn) workspacePickerBtn.title = workspace.name;
+        if (contextTrigger) contextTrigger.setAttribute('aria-label', '当前工作区：' + workspace.name);
+      }
+
+      function isCurrentTurn(turn) {
+        return !!turn && turn.generation === chat.generation;
+      }
+
+      function isNearBottom() {
+        return !conversationScroll ||
+          conversationScroll.scrollHeight - conversationScroll.scrollTop - conversationScroll.clientHeight < 120;
+      }
+
+      function scrollToBottom() {
+        if (conversationScroll) conversationScroll.scrollTop = conversationScroll.scrollHeight;
+      }
+
+      function renderAssistantBody(turn) {
+        var stick = isNearBottom();
+        turn.body.innerHTML = assistantMarkdown.renderMarkdown(turn.text);
+        if (stick) scrollToBottom();
+      }
+
+      function scheduleAssistantRender(turn) {
+        if (turn.renderScheduled) return;
+        turn.renderScheduled = true;
+        requestAnimationFrame(function () {
+          turn.renderScheduled = false;
+          if (!isCurrentTurn(turn)) return;
+          renderAssistantBody(turn);
+        });
+      }
+
+      function updateReasoningLabel(turn, elapsedMs) {
+        var elapsed = typeof elapsedMs === 'number' ? elapsedMs : Date.now() - turn.startedAt;
+        var seconds = Math.max(1, Math.round(elapsed / 1000));
+        turn.reasoningRow.querySelector('.reasoning-label').textContent =
+          turn.thinking ? '思考中…' : '已思考 ' + seconds + ' 秒';
+      }
+
+      function prepareAssistantProcessDetail(element, turnNumber) {
+        var detail = element.querySelector('.assistant-process-detail');
+        if (!detail) return null;
+        if (!detail.id) detail.id = 'assistant-process-detail-' + (Number.isInteger(turnNumber) ? turnNumber : (++assistantProcessUid));
+        return detail;
+      }
+
+      function setAssistantProcessExpanded(element, expanded) {
+        var detail = prepareAssistantProcessDetail(element);
+        var summary = element.querySelector('.turn-process');
+        if (!detail || !summary) return;
+        detail.hidden = !expanded;
+        element.setAttribute('data-process-expanded', expanded ? 'true' : 'false');
+        summary.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        var label = summary.querySelector('.turn-process-label');
+        var summaryText = label ? label.textContent : summary.textContent;
+        var action = expanded ? '收起' : '展开';
+        summary.setAttribute('aria-label', summaryText + '，过程已' + (expanded ? '展开' : '折叠') + '，点击' + action);
+        summary.title = '点击' + action + '本轮过程';
+      }
+
+      function wireAssistantProcessSummary(summary, element) {
+        if (summary._processToggleWired) return;
+        summary._processToggleWired = true;
+        summary.addEventListener('click', function () {
+          var detail = element.querySelector('.assistant-process-detail');
+          if (!detail) return;
+          setAssistantProcessExpanded(element, detail.hidden);
+        });
+      }
+
+      function wireReasoningToggle(reasoningRow, reasoningBody, turn) {
+        reasoningRow.addEventListener('click', function () {
+          if (!turn.reasoningSeen) return;
+          var open = reasoningBody.hidden;
+          reasoningBody.hidden = !open;
+          reasoningRow.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (open) reasoningBody.textContent = turn.reasoning;
+        });
+      }
+
+      function createAssistantTurn() {
+        var element = assistantTemplate.cloneNode(true);
+        element.setAttribute('data-status', 'running');
+        element.setAttribute('aria-busy', 'true');
+        var reasoningRow = element.querySelector('.reasoning-row');
+        var reasoningBody = element.querySelector('.reasoning-body');
+        var turn = {
+          element: element,
+          body: element.querySelector('.assistant-body'),
+          reasoningRow: reasoningRow,
+          reasoningBody: reasoningBody,
+          retryStatus: element.querySelector('.turn-retry-status'),
+          text: '',
+          reasoning: '',
+          reasoningSeen: false,
+          thinking: false,
+          startedAt: Date.now(),
+          firstDeltaAt: null,
+          reasoningStartedAt: null,
+          reasoningEndedAt: null,
+          generation: chat.generation,
+          renderScheduled: false
+        };
+        wireReasoningToggle(reasoningRow, reasoningBody, turn);
+        return turn;
+      }
+
+      function setTurnRetryStatus(turn, text) {
+        if (!turn.retryStatus) return;
+        turn.retryStatus.textContent = text || '';
+        turn.retryStatus.hidden = !text;
+      }
+
+      function resetAssistantAttempt(turn) {
+        turn.text = '';
+        turn.reasoning = '';
+        turn.reasoningSeen = false;
+        turn.thinking = false;
+        turn.firstDeltaAt = null;
+        turn.reasoningStartedAt = null;
+        turn.reasoningEndedAt = null;
+        turn.startedAt = Date.now();
+        turn.body.innerHTML = '';
+        turn.reasoningBody.textContent = '';
+        turn.reasoningBody.hidden = true;
+        turn.reasoningRow.hidden = true;
+        turn.reasoningRow.setAttribute('aria-expanded', 'false');
+        var reasoningLabel = turn.reasoningRow.querySelector('.reasoning-label');
+        if (reasoningLabel) reasoningLabel.textContent = '';
+        setTurnRetryStatus(turn, '');
+      }
+
+      function formatRetryDelay(delayMs) {
+        if (delayMs < 1000) return Math.round(delayMs) + 'ms';
+        return (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1) + '秒';
+      }
+
+      function createMessageTime(timestamp) {
+        var valid = normalizeMessageTime(timestamp);
+        if (valid === null) return null;
+        var date = new Date(valid);
+        var element = document.createElement('time');
+        element.className = 'message-time';
+        element.setAttribute('data-time', String(valid));
+        element.setAttribute('datetime', date.toISOString());
+        element.textContent = formatMessageClock(valid);
+        return element;
+      }
+
+      function appendMessageTime(element, timestamp) {
+        var clock = createMessageTime(timestamp);
+        if (!clock) return null;
+        element.appendChild(clock);
+        var turn = element.closest ? element.closest('.assistant-turn, .user-turn') : null;
+        if (turn) turn.classList.add('has-message-time');
+        return clock;
+      }
+
+      function refreshMessageClocks() {
+        var clocks = document.querySelectorAll('.message-time[data-time]');
+        var now = Date.now();
+        for (var i = 0; i < clocks.length; i++) {
+          var timestamp = Number(clocks[i].getAttribute('data-time'));
+          if (!isFinite(timestamp)) continue;
+          clocks[i].textContent = formatMessageClock(timestamp, now);
+        }
+      }
+
+      function scheduleMessageClockRefresh() {
+        if (messageClockTimer) clearTimeout(messageClockTimer);
+        var next = new Date();
+        next.setHours(24, 0, 0, 0);
+        messageClockTimer = setTimeout(function () {
+          refreshMessageClocks();
+          scheduleMessageClockRefresh();
+        }, Math.max(1000, next.getTime() - Date.now() + 50));
+      }
+
+      function formatCompactTokens(value) {
+        var number = Number(value);
+        if (!isFinite(number) || number <= 0) return '0';
+        function scaled(candidate) {
+          return candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10);
+        }
+        if (number < 1000) return String(Math.round(number));
+        if (number < 1000000) return scaled(number / 1000) + 'K';
+        return scaled(number / 1000000) + 'M';
+      }
+
+      function formatExactTokens(value) {
+        return String(Math.round(Number(value) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      }
+
+      function formatRunDuration(ms) {
+        var total = Math.max(0, Math.floor(ms / 1000));
+        var hours = Math.floor(total / 3600);
+        var minutes = Math.floor(total / 60) % 60;
+        var seconds = total % 60;
+        var text = '';
+        if (hours > 0) text += hours + '小时';
+        if (total >= 60) text += minutes + '分';
+        return text + seconds + '秒';
+      }
+
+      function formatCacheHitPercent(cacheRead, input) {
+        if (!(input > 0)) return null;
+        if (!(cacheRead > 0)) return '0';
+        if (cacheRead >= input) return '100';
+        var tenths = Math.floor(cacheRead * 1000 / input);
+        if (tenths >= 1000) tenths = 999;
+        return tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+      }
+
+      function writeClipboardText(text) {
+        var attempt;
+        try {
+          attempt = navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
+            ? navigator.clipboard.writeText(text)
+            : Promise.reject(new Error('clipboard unavailable'));
+        } catch (error) {
+          attempt = Promise.reject(error);
+        }
+        return Promise.resolve(attempt).then(function () { return true; }, function () {
+          return fallbackCopyText(text);
+        });
+      }
+
+      function showCopiedState(button) {
+        if (!button) return;
+        var use = button.querySelector('use');
+        if (use) use.setAttribute('href', '#i-check');
+        button.classList.add('is-copied');
+        button.setAttribute('aria-label', '已复制');
+        button.title = '已复制';
+        clearTimeout(button._copyResetTimer);
+        button._copyResetTimer = setTimeout(function () {
+          if (!button.isConnected) return;
+          button.classList.remove('is-copied');
+          if (use) use.setAttribute('href', '#i-copy');
+          button.setAttribute('aria-label', '复制');
+          button.title = '复制';
+        }, 1600);
+      }
+
+      function appendCopyAction(footer, text) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'message-action';
+        button.setAttribute('data-action', 'copy');
+        button.setAttribute('aria-label', '复制');
+        button.title = '复制';
+        button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>';
+        button.addEventListener('click', function () {
+          writeClipboardText(String(text == null ? '' : text)).then(function (copied) {
+            if (copied) showCopiedState(button);
+            else showToast('复制失败，请重试');
+          });
+        });
+        footer.appendChild(button);
+        return button;
+      }
+
+      function setSpeechButtonState(button, reading) {
+        if (!button) return;
+        button.classList.toggle('is-reading', reading);
+        button.setAttribute('aria-label', reading ? '停止朗读' : '朗读');
+        button.title = reading ? '停止朗读' : (button.disabled ? '当前浏览器不支持朗读' : '朗读');
+      }
+
+      function stopActiveSpeech() {
+        if (!activeSpeech) return;
+        var button = activeSpeech.button;
+        activeSpeech = null;
+        if (window.speechSynthesis) {
+          try { window.speechSynthesis.cancel(); } catch (error) {}
+        }
+        if (button && button.isConnected) setSpeechButtonState(button, false);
+      }
+
+      function toggleReadAloud(message, element, button) {
+        if (!speechSupported) return;
+        if (activeSpeech && activeSpeech.button === button) {
+          stopActiveSpeech();
+          return;
+        }
+        stopActiveSpeech();
+        var body = element.querySelector('.assistant-body');
+        var text = ((body && (body.innerText || body.textContent)) || message.content || '').trim();
+        if (!text) {
+          showToast('没有可朗读的内容');
+          return;
+        }
+        var utterance;
+        try {
+          utterance = new window.SpeechSynthesisUtterance(text);
+        } catch (error) {
+          showToast('当前浏览器不支持朗读');
+          return;
+        }
+        utterance.lang = 'zh-CN';
+        var state = { button: button, utterance: utterance };
+        activeSpeech = state;
+        utterance.onend = function () {
+          if (activeSpeech !== state) return;
+          activeSpeech = null;
+          if (button.isConnected) setSpeechButtonState(button, false);
+        };
+        utterance.onerror = utterance.onend;
+        try {
+          window.speechSynthesis.speak(utterance);
+          setSpeechButtonState(button, true);
+        } catch (error) {
+          if (activeSpeech === state) activeSpeech = null;
+          setSpeechButtonState(button, false);
+          showToast('当前浏览器不支持朗读');
+        }
+      }
+
+      function appendProcessDisclosure(container, options) {
+        var wrapper = document.createElement('div');
+        wrapper.className = 'process-injection';
+        var row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'process-row';
+        row.setAttribute('aria-expanded', 'false');
+        var iconId = options.icon === 'document' ? 'i-document' : 'i-context';
+        var iconClass = options.icon === 'document' ? 'icon' : 'icon context-injection-glyph';
+        row.innerHTML = '<span class="process-leading"><span class="process-idle"><svg class="' + iconClass + '" aria-hidden="true"><use href="#' +
+          iconId + '"/></svg></span><svg class="icon process-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span>';
+        var title = document.createElement('span');
+        title.className = 'process-title';
+        title.textContent = options.title;
+        row.appendChild(title);
+        if (options.source) {
+          var sourceSeparator = document.createElement('span');
+          sourceSeparator.className = 'process-sep';
+          sourceSeparator.setAttribute('aria-hidden', 'true');
+          row.appendChild(sourceSeparator);
+          var source = document.createElement('span');
+          source.className = 'process-source';
+          source.textContent = options.source;
+          row.appendChild(source);
+        }
+        if (options.summary) {
+          var summarySeparator = document.createElement('span');
+          summarySeparator.className = 'process-sep';
+          summarySeparator.setAttribute('aria-hidden', 'true');
+          row.appendChild(summarySeparator);
+          var summary = document.createElement('span');
+          summary.className = 'process-summary';
+          summary.textContent = options.summary;
+          row.appendChild(summary);
+        }
+        var body = document.createElement('div');
+        body.className = 'process-body';
+        body.hidden = true;
+        var pre = document.createElement('pre');
+        pre.textContent = options.body;
+        body.appendChild(pre);
+        row.addEventListener('click', function () {
+          var open = body.hidden;
+          body.hidden = !open;
+          row.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        wrapper.appendChild(row);
+        wrapper.appendChild(body);
+        container.appendChild(wrapper);
+        return wrapper;
+      }
+
+      function renderAssistantInjections(element, promptInfo, contextInfo, contextText) {
+        var host = element.querySelector('.assistant-process');
+        if (!host) return;
+        var detailHost = host.querySelector('.assistant-process-detail') || host;
+        var injections = detailHost.querySelector('.process-injections');
+        if (!injections) {
+          injections = document.createElement('div');
+          injections.className = 'process-injections';
+          detailHost.insertBefore(injections, detailHost.firstChild);
+        }
+        injections.textContent = '';
+        if (promptInfo && promptInfo.text) {
+          appendProcessDisclosure(injections, {
+            icon: 'document',
+            title: promptInfo.update ? '系统提示词更新' : '系统提示词',
+            body: promptInfo.text
+          });
+        }
+        if (contextInfo) {
+          appendProcessDisclosure(injections, {
+            icon: 'context',
+            title: '上下文注入',
+            source: '会话历史',
+            summary: contextInfo.count + ' 条历史消息',
+            body: contextText || '这是本会话的第一轮，没有历史消息被注入。'
+          });
+        }
+        if (!injections.childNodes.length) injections.remove();
+      }
+
+      function formatHistoryContext(messages) {
+        if (!messages.length) return '这是本会话的第一轮，没有历史消息被注入。';
+        var limit = 20000;
+        var parts = [];
+        var length = 0;
+        var truncated = false;
+        for (var i = 0; i < messages.length; i++) {
+          var message = messages[i];
+          var label = '[' + (i + 1) + '] ' + (message.role === 'user' ? '用户' : '助手');
+          var block = label + '\n' + String(message.content || '');
+          if (length + block.length > limit) {
+            var remaining = Math.max(0, limit - length - label.length - 2);
+            if (remaining > 0) parts.push(label + '\n' + String(message.content || '').slice(0, remaining));
+            truncated = true;
+            break;
+          }
+          parts.push(block);
+          length += block.length + 2;
+        }
+        return parts.join('\n\n') + (truncated ? '\n\n… 仅显示前 20,000 个字符。' : '');
+      }
+
+      function historyBeforeAssistant(conversation, message) {
+        if (!conversation || !Array.isArray(conversation.messages)) return [];
+        var index = conversation.messages.indexOf(message);
+        if (index < 0) return [];
+        var history = conversation.messages.slice(0, index).filter(function (item) {
+          return !item.error && (item.role === 'user' || item.role === 'assistant');
+        });
+        if (history.length && history[history.length - 1].role === 'user') history.pop();
+        return history;
+      }
+
+      function renderAssistantProcess(element, message, conversation) {
+        var host = element.querySelector('.assistant-process');
+        if (!host) return;
+        var detail = prepareAssistantProcessDetail(element, message.turn);
+        var terminal = message.turnStatus === 'completed' || message.turnStatus === 'error';
+        if (terminal) {
+          var summary = host.querySelector('.turn-process');
+          if (!summary) {
+            summary = document.createElement('button');
+            summary.type = 'button';
+            summary.className = 'turn-process';
+            host.insertBefore(summary, host.firstChild);
+          }
+          var hasDuration = typeof message.turnDurationMs === 'number';
+          var summaryText;
+          if (message.turnStatus === 'error') {
+            summaryText = hasDuration
+              ? '处理失败，用时 ' + formatRunDuration(Math.max(1000, message.turnDurationMs))
+              : '处理失败';
+          } else {
+            summaryText = hasDuration
+              ? '已完成，用时 ' + formatRunDuration(Math.max(1000, message.turnDurationMs))
+              : '已完成';
+          }
+          summary.textContent = '';
+          var summaryLabel = document.createElement('span');
+          summaryLabel.className = 'turn-process-label';
+          summaryLabel.textContent = summaryText;
+          var summaryChevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          summaryChevron.setAttribute('class', 'icon turn-process-chevron');
+          summaryChevron.setAttribute('aria-hidden', 'true');
+          var summaryChevronUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+          summaryChevronUse.setAttribute('href', '#i-chevron');
+          summaryChevron.appendChild(summaryChevronUse);
+          summary.appendChild(summaryLabel);
+          summary.appendChild(summaryChevron);
+          if (detail) summary.setAttribute('aria-controls', detail.id);
+          wireAssistantProcessSummary(summary, element);
+        }
+        var promptInfo = message.systemPrompt
+          ? { text: message.systemPrompt, update: message.systemPromptUpdate === true }
+          : null;
+        var contextInfo = message.contextInjection || null;
+        if ((promptInfo || contextInfo) && !host.querySelector('.process-injections')) {
+          var contextText = contextInfo ? formatHistoryContext(historyBeforeAssistant(conversation, message)) : '';
+          renderAssistantInjections(element, promptInfo, contextInfo, contextText);
+        }
+        if (terminal) setAssistantProcessExpanded(element, false);
+      }
+
+      function positionUsagePopover() {
+        if (!usagePopover || !usagePopoverTrigger) return;
+        var triggerRect = usagePopoverTrigger.getBoundingClientRect();
+        var width = usagePopover.offsetWidth;
+        var height = usagePopover.offsetHeight;
+        var gutter = 8;
+        var left = Math.max(gutter, Math.min(triggerRect.left, window.innerWidth - width - gutter));
+        var top = triggerRect.top - height - 8;
+        if (top < gutter) top = triggerRect.bottom + 8;
+        if (top + height > window.innerHeight - gutter) top = Math.max(gutter, window.innerHeight - height - gutter);
+        usagePopover.style.left = Math.round(left) + 'px';
+        usagePopover.style.top = Math.round(top) + 'px';
+      }
+
+      function closeUsagePopover(restoreFocus) {
+        if (!usagePopover) return;
+        var trigger = usagePopoverTrigger;
+        usagePopover.remove();
+        usagePopover = null;
+        usagePopoverTrigger = null;
+        if (trigger) {
+          trigger.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && trigger.isConnected) trigger.focus();
+        }
+      }
+
+      function appendUsageDetail(details, label, value, reasoning) {
+        var term = document.createElement('dt');
+        term.textContent = label;
+        var description = document.createElement('dd');
+        description.textContent = value;
+        if (reasoning) {
+          var reasoningNote = document.createElement('span');
+          reasoningNote.className = 'usage-reasoning';
+          reasoningNote.textContent = '（其中推理 ' + reasoning + ' tok）';
+          description.appendChild(reasoningNote);
+        }
+        details.appendChild(term);
+        details.appendChild(description);
+      }
+
+      function openUsagePopover(trigger, usage) {
+        closeUsagePopover(false);
+        closeModelPicker(false);
+        closeWorkspacePicker(false);
+        var total = usageTotalTokens(usage);
+        var panel = document.createElement('div');
+        panel.className = 'usage-popover';
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '本轮用量');
+        panel.tabIndex = -1;
+        var title = document.createElement('div');
+        title.className = 'usage-title';
+        var titleLabel = document.createElement('span');
+        titleLabel.className = 'usage-title-label';
+        titleLabel.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-database"/></svg><span>本轮用量</span>';
+        var titleTotal = document.createElement('span');
+        titleTotal.className = 'usage-title-total';
+        titleTotal.textContent = formatExactTokens(total) + ' tok';
+        title.appendChild(titleLabel);
+        title.appendChild(titleTotal);
+        var rule = document.createElement('div');
+        rule.className = 'usage-title-rule';
+        rule.setAttribute('aria-hidden', 'true');
+        var details = document.createElement('dl');
+        details.className = 'usage-details';
+        details.setAttribute('data-turn-usage-details', '');
+        var input = typeof usage.inputTokens === 'number' ? usage.inputTokens : null;
+        var output = typeof usage.outputTokens === 'number' ? usage.outputTokens : null;
+        var cacheReadKnown = typeof usage.cacheReadTokens === 'number';
+        var cacheRead = cacheReadKnown ? usage.cacheReadTokens : 0;
+        var cacheWrite = usage.cacheWriteTokens || 0;
+        var reasoning = usage.reasoningTokens || 0;
+        var cachePercent = cacheReadKnown ? formatCacheHitPercent(cacheRead, input) : null;
+        if (cachePercent !== null) appendUsageDetail(details, '缓存命中', cachePercent + '%');
+        if (input !== null) {
+          appendUsageDetail(details, '未缓存输入', formatExactTokens(Math.max(0, input - cacheRead - cacheWrite)) + ' tok');
+        }
+        if (cacheRead > 0) appendUsageDetail(details, '缓存读取', formatExactTokens(cacheRead) + ' tok');
+        if (cacheWrite > 0) appendUsageDetail(details, '缓存写入', formatExactTokens(cacheWrite) + ' tok');
+        if (output !== null) {
+          appendUsageDetail(details, '输出', formatExactTokens(output) + ' tok', reasoning > 0 ? formatExactTokens(reasoning) : null);
+        }
+        panel.appendChild(title);
+        panel.appendChild(rule);
+        panel.appendChild(details);
+        showStatPopover(trigger, panel);
+      }
+
+      function showStatPopover(trigger, panel) {
+        closeModelPicker(false);
+        closeWorkspacePicker(false);
+        document.body.appendChild(panel);
+        usagePopover = panel;
+        usagePopoverTrigger = trigger;
+        trigger.setAttribute('aria-expanded', 'true');
+        positionUsagePopover();
+      }
+
+      function toggleUsagePopover(trigger, usage) {
+        if (usagePopover && usagePopoverTrigger === trigger) {
+          closeUsagePopover(true);
+          return;
+        }
+        openUsagePopover(trigger, usage);
+      }
+
+      function attachAssistantFooter(element, message, conversation) {
+        var existing = element.querySelector('.turn-actions');
+        if (existing) existing.remove();
+        var footer = document.createElement('div');
+        footer.className = 'turn-actions';
+        footer.setAttribute('role', 'group');
+        footer.setAttribute('aria-label', '回答操作');
+        appendCopyAction(footer, message.content);
+        var readButton = document.createElement('button');
+        readButton.type = 'button';
+        readButton.className = 'message-action';
+        readButton.setAttribute('data-action', 'read-aloud');
+        readButton.setAttribute('aria-label', '朗读');
+        readButton.title = speechSupported ? '朗读' : '当前浏览器不支持朗读';
+        readButton.disabled = !speechSupported;
+        readButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-volume"/></svg>';
+        readButton.addEventListener('click', function () { toggleReadAloud(message, element, readButton); });
+        footer.appendChild(readButton);
+        var branchButton = document.createElement('button');
+        branchButton.type = 'button';
+        branchButton.className = 'message-action';
+        branchButton.setAttribute('data-action', 'branch-turn');
+        branchButton.setAttribute('aria-label', '在新对话中分支');
+        branchButton.title = '在新对话中分支';
+        branchButton.disabled = !Number.isInteger(message.turn);
+        branchButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>';
+        branchButton.addEventListener('click', function () {
+          branchConversationAtTurn(conversation.id, message.turn);
+        });
+        footer.appendChild(branchButton);
+        var usageTotal = usageTotalTokens(message.usage);
+        if (usageTotal > 0) {
+          var usageLabel = '用量 ' + formatCompactTokens(usageTotal) + ' tok';
+          var usageButton = document.createElement('button');
+          usageButton.type = 'button';
+          usageButton.className = 'message-action usage-trigger';
+          usageButton.setAttribute('data-action', 'usage');
+          usageButton.setAttribute('aria-label', usageLabel);
+          usageButton.setAttribute('aria-haspopup', 'dialog');
+          usageButton.setAttribute('aria-expanded', 'false');
+          usageButton.title = '本轮用量';
+          usageButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-database"/></svg><span class="usage-label"></span>';
+          usageButton.querySelector('.usage-label').textContent = usageLabel;
+          usageButton.addEventListener('click', function () { toggleUsagePopover(usageButton, message.usage); });
+          footer.appendChild(usageButton);
+        }
+        appendMessageTime(footer, message.time);
+        element.appendChild(footer);
+        return footer;
+      }
+
+      function formatTokensPerSecond(value) {
+        var clamped = Math.max(0, Number(value) || 0);
+        return clamped >= 10 ? String(Math.round(clamped)) : String(Math.round(clamped * 10) / 10);
+      }
+
+      function formatCompactDuration(ms) {
+        var seconds = ms / 1000;
+        if (seconds < 60) return (Math.round(seconds * 10) / 10) + '秒';
+        var whole = Math.round(seconds);
+        return Math.floor(whole / 60) + '分' + (whole % 60) + '秒';
+      }
+
+      function getStoredSystemPrompt(conversation) {
+        var prompt = '';
+        if (!conversation || !Array.isArray(conversation.events)) return prompt;
+        conversation.events.forEach(function (event) {
+          if (event.type === 'system/message' && event.data && typeof event.data.text === 'string') prompt = event.data.text;
+        });
+        return prompt;
+      }
+
+      function getConversationStats(conversation) {
+        var stats = {
+          turns: 0, steps: 0,
+          totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+          hasUsage: false, hasInput: false, hasOutput: false, hasCacheRead: false,
+          totalDurationMs: 0, decodeMs: 0, decodeTokens: 0, speed: null, cacheHitPercent: null, uncachedInputTokens: 0
+        };
+        if (!conversation) return stats;
+        (conversation.events || []).forEach(function (event) {
+          if (event.type === 'turn/start' && event.data && Number.isInteger(event.data.turn) && event.data.turn > 0) {
+            stats.turns += 1;
+          }
+        });
+        stats.steps = buildTrajectoryTurns(conversation).reduce(function (total, turn) {
+          return total + turn.rows.filter(function (row) { return row.stepNumber !== null; }).length;
+        }, 0);
+        (conversation.messages || []).forEach(function (message) {
+          if (message.role !== 'assistant') return;
+          if (!message.error && message.usage) {
+          var usage = message.usage;
+          stats.hasUsage = true;
+          stats.totalTokens += usageTotalTokens(usage);
+          if (typeof usage.inputTokens === 'number') {
+            stats.inputTokens += usage.inputTokens;
+            stats.hasInput = true;
+          }
+          if (typeof usage.outputTokens === 'number') {
+            stats.outputTokens += usage.outputTokens;
+            stats.hasOutput = true;
+          }
+          if (typeof usage.cacheReadTokens === 'number') {
+            stats.cacheReadTokens += usage.cacheReadTokens;
+            stats.hasCacheRead = true;
+          }
+          if (typeof usage.cacheWriteTokens === 'number') stats.cacheWriteTokens += usage.cacheWriteTokens;
+          if (typeof usage.reasoningTokens === 'number') stats.reasoningTokens += usage.reasoningTokens;
+          if (typeof message.turnDurationMs === 'number' && message.turnDurationMs > 0) {
+            stats.totalDurationMs += message.turnDurationMs;
+          }
+          if (typeof message.decodeMs === 'number' && message.decodeMs > 0 && typeof usage.outputTokens === 'number') {
+            stats.decodeMs += message.decodeMs;
+            stats.decodeTokens += usage.outputTokens;
+          }
+          }
+        });
+        if (stats.decodeMs > 0) stats.speed = stats.decodeTokens / (stats.decodeMs / 1000);
+        stats.uncachedInputTokens = Math.max(0, stats.inputTokens - stats.cacheReadTokens - stats.cacheWriteTokens);
+        if (stats.hasCacheRead) stats.cacheHitPercent = formatCacheHitPercent(stats.cacheReadTokens, stats.inputTokens);
+        return stats;
+      }
+
+      function estimateContextWeight(text) {
+        var value = String(text || '');
+        var wide = 0;
+        for (var i = 0; i < value.length; i++) {
+          if (value.charCodeAt(i) > 255) wide += 1;
+        }
+        return wide + (value.length - wide) / 4;
+      }
+
+      function getContextStats(conversation) {
+        if (!conversation || !Array.isArray(conversation.messages)) return null;
+        var latest = null;
+        var latestIndex = -1;
+        for (var i = conversation.messages.length - 1; i >= 0; i--) {
+          var message = conversation.messages[i];
+          if (message.role === 'assistant' && !message.error && message.usage && usageTotalTokens(message.usage) > 0) {
+            latest = message;
+            latestIndex = i;
+            break;
+          }
+        }
+        if (!latest) return null;
+        var usedTokens = usageTotalTokens(latest.usage);
+        var latestModel = getAiModel(latest.model) || getAiModel(DEFAULT_AI_MODEL);
+        var contextWindow = latestModel ? latestModel.contextWindow : 1048576;
+        var systemText = getStoredSystemPrompt(conversation);
+        var systemWeight = estimateContextWeight(systemText);
+        var messageWeight = 0;
+        for (var j = 0; j <= latestIndex; j++) {
+          var item = conversation.messages[j];
+          if (item.error || (item.role !== 'user' && item.role !== 'assistant')) continue;
+          messageWeight += estimateContextWeight(item.content);
+        }
+        var totalWeight = systemWeight + messageWeight;
+        var systemTokens = totalWeight > 0 ? Math.round(usedTokens * systemWeight / totalWeight) : 0;
+        return {
+          percent: Math.min(100, Math.round(usedTokens / contextWindow * 100)),
+          usedTokens: usedTokens,
+          contextWindow: contextWindow,
+          systemTokens: systemTokens,
+          toolsTokens: 0,
+          messageTokens: Math.max(0, usedTokens - systemTokens)
+        };
+      }
+
+      function setComposerStatReading(button, first, second) {
+        var label = document.createElement('span');
+        label.className = 'composer-stat-label';
+        label.appendChild(document.createTextNode(first));
+        if (second) {
+          var separator = document.createElement('span');
+          separator.className = 'composer-stat-sep';
+          separator.setAttribute('aria-hidden', 'true');
+          separator.textContent = '·';
+          label.appendChild(separator);
+          label.appendChild(document.createTextNode(second));
+        }
+        button.appendChild(label);
+        button.setAttribute('aria-label', second ? first + ' · ' + second : first);
+        button.title = second ? first + ' · ' + second : first;
+      }
+
+      function createComposerStatButton(kind, iconId) {
+        var wrapper = document.createElement('span');
+        wrapper.className = 'composer-stat';
+        wrapper.setAttribute('data-composer-stat', kind);
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'composer-stat-trigger';
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.setAttribute('aria-expanded', 'false');
+        if (iconId) button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#' + iconId + '"/></svg>';
+        wrapper.appendChild(button);
+        return { wrapper: wrapper, button: button };
+      }
+
+      function createComposerStatPanel(titleText, titleValue, iconId, ariaLabel) {
+        var panel = document.createElement('div');
+        panel.className = 'usage-popover';
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', ariaLabel);
+        panel.tabIndex = -1;
+        var title = document.createElement('div');
+        title.className = 'usage-title';
+        var titleLabel = document.createElement('span');
+        titleLabel.className = 'usage-title-label';
+        titleLabel.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#' + iconId + '"/></svg>';
+        var titleTextNode = document.createElement('span');
+        titleTextNode.textContent = titleText;
+        titleLabel.appendChild(titleTextNode);
+        var titleTotal = document.createElement('span');
+        titleTotal.className = 'usage-title-total';
+        titleTotal.textContent = titleValue;
+        title.appendChild(titleLabel);
+        title.appendChild(titleTotal);
+        var rule = document.createElement('div');
+        rule.className = 'usage-title-rule';
+        rule.setAttribute('aria-hidden', 'true');
+        panel.appendChild(title);
+        panel.appendChild(rule);
+        return panel;
+      }
+
+      function openComposerActivityPopover(trigger, stats) {
+        closeUsagePopover(false);
+        var counts = stats.turns + ' 轮 ' + stats.steps + ' 步';
+        var panel = createComposerStatPanel('会话统计', counts, 'i-gauge', '会话统计');
+        var details = document.createElement('dl');
+        details.className = 'usage-details';
+        details.setAttribute('data-session-stats-details', '');
+        if (stats.totalDurationMs > 0) appendUsageDetail(details, '模型用时', formatCompactDuration(stats.totalDurationMs));
+        if (stats.speed !== null) appendUsageDetail(details, '输出速度（TPS）', formatTokensPerSecond(stats.speed) + ' tok/s');
+        panel.appendChild(details);
+        showStatPopover(trigger, panel);
+      }
+
+      function openComposerUsagePopover(trigger, stats) {
+        closeUsagePopover(false);
+        var panel = createComposerStatPanel('Token 用量', formatExactTokens(stats.totalTokens) + ' tok', 'i-database', 'Token 用量');
+        var details = document.createElement('dl');
+        details.className = 'usage-details';
+        details.setAttribute('data-session-stats-usage', '');
+        if (stats.cacheHitPercent !== null) appendUsageDetail(details, '缓存命中', stats.cacheHitPercent + '%');
+        if (stats.hasInput) appendUsageDetail(details, '未缓存输入', formatExactTokens(stats.uncachedInputTokens) + ' tok');
+        if (stats.hasInput) appendUsageDetail(details, '缓存读取', formatExactTokens(stats.cacheReadTokens) + ' tok');
+        if (stats.cacheWriteTokens > 0) appendUsageDetail(details, '缓存写入', formatExactTokens(stats.cacheWriteTokens) + ' tok');
+        if (stats.hasOutput) appendUsageDetail(details, '输出', formatExactTokens(stats.outputTokens) + ' tok');
+        panel.appendChild(details);
+        showStatPopover(trigger, panel);
+      }
+
+      function openContextStatsPopover(trigger, context) {
+        closeUsagePopover(false);
+        var panel = document.createElement('div');
+        panel.className = 'usage-popover context-stat-popover';
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '上下文已用');
+        panel.tabIndex = -1;
+        var head = document.createElement('div');
+        head.className = 'context-stat-head';
+        var headline = document.createElement('span');
+        headline.className = 'context-stat-headline';
+        headline.textContent = '上下文已用';
+        var percent = document.createElement('span');
+        percent.className = 'context-stat-percent';
+        percent.textContent = context.percent + '%';
+        var figures = document.createElement('span');
+        figures.className = 'context-stat-figures';
+        figures.textContent = '~' + formatCompactTokens(context.usedTokens) + ' / ' + formatCompactTokens(context.contextWindow);
+        head.appendChild(headline);
+        head.appendChild(percent);
+        head.appendChild(figures);
+        var bar = document.createElement('div');
+        bar.className = 'context-stat-bar';
+        bar.setAttribute('aria-hidden', 'true');
+        var rows = [
+          { key: 'systemTokens', label: '系统提示词', className: 'is-system' },
+          { key: 'toolsTokens', label: '工具定义', className: 'is-tools' },
+          { key: 'messageTokens', label: '对话消息', className: 'is-messages' }
+        ];
+        var breakdownTotal = context.systemTokens + context.toolsTokens + context.messageTokens;
+        if (breakdownTotal > 0) {
+          rows.forEach(function (row) {
+            var width = context.percent * context[row.key] / breakdownTotal;
+            if (!(width > 0)) return;
+            var segment = document.createElement('div');
+            segment.className = 'context-stat-segment ' + row.className;
+            segment.style.width = width + '%';
+            bar.appendChild(segment);
+          });
+        } else {
+          var totalSegment = document.createElement('div');
+          totalSegment.className = 'context-stat-segment';
+          totalSegment.style.width = context.percent + '%';
+          bar.appendChild(totalSegment);
+        }
+        var list = document.createElement('dl');
+        list.className = 'context-stat-rows';
+        rows.forEach(function (row) {
+          var item = document.createElement('div');
+          item.className = 'context-stat-row';
+          var term = document.createElement('dt');
+          var swatch = document.createElement('span');
+          swatch.className = 'context-stat-swatch ' + row.className;
+          swatch.setAttribute('aria-hidden', 'true');
+          term.appendChild(swatch);
+          term.appendChild(document.createTextNode(row.label));
+          var value = document.createElement('dd');
+          value.textContent = '~' + formatCompactTokens(context[row.key]);
+          item.appendChild(term);
+          item.appendChild(value);
+          list.appendChild(item);
+        });
+        panel.appendChild(head);
+        panel.appendChild(bar);
+        panel.appendChild(list);
+        showStatPopover(trigger, panel);
+      }
+
+      function toggleComposerStat(trigger, open) {
+        if (usagePopover && usagePopoverTrigger === trigger) {
+          closeUsagePopover(true);
+          return;
+        }
+        open();
+      }
+
+      function renderComposerStats() {
+        var dock = document.getElementById('composerDock');
+        if (!dock) return;
+        if (usagePopover && usagePopoverTrigger && dock.contains(usagePopoverTrigger)) closeUsagePopover(false);
+        dock.textContent = '';
+        var conversation = getActiveConversation();
+        if (!conversation) {
+          dock.hidden = true;
+          return;
+        }
+        var stats = getConversationStats(conversation);
+        if (stats.turns === 0 && !stats.hasUsage) {
+          dock.hidden = true;
+          return;
+        }
+        dock.hidden = false;
+        if (stats.turns > 0) {
+          var activity = createComposerStatButton('activity', 'i-gauge');
+          var counts = stats.turns + ' 轮 ' + stats.steps + ' 步';
+          var speed = stats.speed !== null ? formatTokensPerSecond(stats.speed) + ' tok/s' : null;
+          setComposerStatReading(activity.button, counts, speed);
+          activity.button.addEventListener('click', function () {
+            toggleComposerStat(activity.button, function () { openComposerActivityPopover(activity.button, stats); });
+          });
+          dock.appendChild(activity.wrapper);
+        }
+        if (stats.hasUsage && stats.totalTokens > 0) {
+          var usageStat = createComposerStatButton('usage', 'i-database');
+          var totalText = formatCompactTokens(stats.totalTokens) + ' tok';
+          var cacheText = stats.cacheHitPercent !== null ? '缓存命中 ' + stats.cacheHitPercent + '%' : null;
+          setComposerStatReading(usageStat.button, totalText, cacheText);
+          usageStat.button.addEventListener('click', function () {
+            toggleComposerStat(usageStat.button, function () { openComposerUsagePopover(usageStat.button, stats); });
+          });
+          dock.appendChild(usageStat.wrapper);
+        }
+        var context = getContextStats(conversation);
+        if (context) {
+          var contextStat = createComposerStatButton('context', null);
+          contextStat.button.classList.add('context-meter-trigger');
+          contextStat.button.setAttribute('aria-label', '上下文已用 ' + context.percent + '%');
+          contextStat.button.title = '上下文已用 ' + context.percent + '%';
+          var circumference = 2 * Math.PI * 5.5;
+          contextStat.button.innerHTML = '<svg class="context-meter-ring" viewBox="0 0 14 14" aria-hidden="true">'
+            + '<circle class="context-meter-track" cx="7" cy="7" r="5.5"/>'
+            + '<circle class="context-meter-fill" cx="7" cy="7" r="5.5" transform="rotate(-90 7 7)"/>'
+            + '</svg><span class="context-meter-reading"></span>';
+          contextStat.button.querySelector('.context-meter-fill').setAttribute('stroke-dasharray',
+            (circumference * context.percent / 100).toFixed(2) + ' ' + circumference.toFixed(2));
+          contextStat.button.querySelector('.context-meter-reading').textContent = context.percent + '%';
+          contextStat.button.addEventListener('click', function () {
+            toggleComposerStat(contextStat.button, function () { openContextStatsPopover(contextStat.button, context); });
+          });
+          dock.appendChild(contextStat.wrapper);
+        }
+      }
+
+      /* The following effort-slider helpers are adapted from dsh-codex-effort-slider
+         2.0.7 (MIT, Copyright (c) 2026 dsh-codex-effort-slider contributors). */
+      var CODEX_COLOR_BLUE = [77, 147, 248];
+      var CODEX_COLOR_VIOLET = [147, 51, 234];
+      var CODEX_COLOR_DEEP = [76, 29, 149];
+      var CODEX_COLOR_TEXT_VIOLET = [139, 92, 246];
+      var CODEX_ENERGY_START = 1 / 3;
+      var CODEX_ENERGY_END = 2 / 3;
+      var CODEX_GOLDEN_RATIO = 0.6180339887498949;
+      var CODEX_MIN_HEIGHT_SLOTS = 3;
+      var CODEX_KNOB_RADIUS = 14;
+
+      function codexClamp01(value) {
+        return value < 0 ? 0 : (value > 1 ? 1 : value);
+      }
+
+      function codexMixColor(from, to, amount) {
+        var t = codexClamp01(amount);
+        return [
+          Math.round(from[0] + (to[0] - from[0]) * t),
+          Math.round(from[1] + (to[1] - from[1]) * t),
+          Math.round(from[2] + (to[2] - from[2]) * t)
+        ];
+      }
+
+      function codexRgb(color) { return 'rgb(' + color[0] + ',' + color[1] + ',' + color[2] + ')'; }
+
+      function codexEnergyFor(pct) {
+        return codexClamp01((codexClamp01(pct) - CODEX_ENERGY_START) / (1 - CODEX_ENERGY_START));
+      }
+
+      function codexFillChannelsFor(pct) {
+        var t = codexClamp01(pct);
+        if (t <= CODEX_ENERGY_START) return CODEX_COLOR_BLUE;
+        if (t <= CODEX_ENERGY_END) return codexMixColor(CODEX_COLOR_BLUE, CODEX_COLOR_VIOLET, (t - CODEX_ENERGY_START) / (CODEX_ENERGY_END - CODEX_ENERGY_START));
+        return codexMixColor(CODEX_COLOR_VIOLET, CODEX_COLOR_DEEP, (t - CODEX_ENERGY_END) / (1 - CODEX_ENERGY_END));
+      }
+
+      function codexFillBackgroundFor(pct) {
+        return 'linear-gradient(90deg, ' + codexRgb(CODEX_COLOR_BLUE) + ', ' + codexRgb(codexFillChannelsFor(pct)) + ')';
+      }
+
+      function codexValueColorFor(pct) {
+        return codexRgb(codexMixColor(CODEX_COLOR_BLUE, CODEX_COLOR_TEXT_VIOLET, codexEnergyFor(pct)));
+      }
+
+      function codexSpeedFor(pct) {
+        return Math.min(2, Math.max(0.55, 3 * codexClamp01(pct) - 1));
+      }
+
+      function codexStarLayerOpacityFor(pct) {
+        return 0.6 + 0.4 * codexEnergyFor(pct);
+      }
+
+      function codexPctFromIndex(index, count) {
+        if (count <= 0) return 0;
+        if (count === 1) return 1;
+        return Math.max(0, Math.min(count - 1, index)) / (count - 1);
+      }
+
+      function codexKnobOffsetOf(pct) {
+        var t = Math.round(codexClamp01(pct) * 10000) / 10000;
+        return 'calc(' + CODEX_KNOB_RADIUS + 'px + ' + t + ' * (100% - ' + (CODEX_KNOB_RADIUS * 2) + 'px))';
+      }
+
+      function codexStarHash01(index, salt) {
+        var value = (index + 1) * salt * 2654435761 % 4294967296;
+        return ((value >>> 8) % 1000) / 1000;
+      }
+
+      function codexStarBrightnessFor(index) {
+        return 0.5 + 0.5 * codexStarHash01(index, 61);
+      }
+
+      function codexStarDurationFor(index) {
+        return 2 * (1 - 0.08 + 2 * 0.08 * codexStarHash01(index, 29));
+      }
+
+      var CODEX_PARTICLES = (function () {
+        var count = 22;
+        var out = [];
+        var i;
+        for (i = 0; i < count; i += 1) out.push({ y: 0, phase: (i + 1) * CODEX_GOLDEN_RATIO % 1 });
+        var byPhase = [];
+        for (i = 0; i < count; i += 1) byPhase.push(i);
+        byPhase.sort(function (a, b) { return out[a].phase - out[b].phase; });
+        var slots = null;
+        for (var salt = 71; salt < 4000 && slots === null; salt += 1) {
+          var candidate = [];
+          for (i = 0; i < count; i += 1) candidate.push(i);
+          candidate.sort(function (a, b) {
+            var ha = codexStarHash01(a, salt);
+            var hb = codexStarHash01(b, salt);
+            return ha === hb ? a - b : ha - hb;
+          });
+          var valid = true;
+          for (var k = 1; k < count && valid; k += 1) {
+            if (Math.abs(candidate[k] - candidate[k - 1]) < CODEX_MIN_HEIGHT_SLOTS) valid = false;
+          }
+          if (valid) slots = candidate;
+        }
+        if (slots === null) {
+          slots = [];
+          for (i = 0; i < count; i += 1) slots.push(i * 5 % count);
+        }
+        for (var rank = 0; rank < count; rank += 1) out[byPhase[rank]].y = 8 + (slots[rank] / (count - 1)) * 84;
+        return out;
+      })();
+
+      function codexStarDelayFor(index, duration) {
+        var particle = CODEX_PARTICLES[index];
+        var phase = particle ? particle.phase : 0;
+        var jitter = codexStarHash01(index, 53) * 0.03;
+        return -((phase + jitter) % 1) * duration;
+      }
+
+      function codexEffortIndex(id) {
+        for (var i = 0; i < AI_REASONING_EFFORTS.length; i++) {
+          if (AI_REASONING_EFFORTS[i].id === id) return i;
+        }
+        return 0;
+      }
+
+      function paintCodexEffort(root, pct, index) {
+        var count = AI_REASONING_EFFORTS.length;
+        index = Math.max(0, Math.min(count - 1, index));
+        pct = codexClamp01(pct);
+        var energy = codexEnergyFor(pct);
+        var level = AI_REASONING_EFFORTS[index];
+        root.style.setProperty('--ces-fill-edge', codexKnobOffsetOf(pct));
+        root.style.setProperty('--ces-energy', String(energy));
+        root.style.setProperty('--ces-live-knob', codexKnobOffsetOf(pct));
+        root.setAttribute('data-energy', energy > 0 ? '1' : '0');
+        var knob = root.querySelector('.ces-knob-motion');
+        if (knob) knob.style.transform = 'translateX(' + (pct * 100) + '%)';
+        var fill = root.querySelector('.ces-fill');
+        if (fill) fill.style.backgroundImage = codexFillBackgroundFor(pct);
+        var stars = root.querySelector('.ces-stars');
+        if (stars) stars.style.opacity = codexStarLayerOpacityFor(pct).toFixed(3);
+        var progress = codexPctFromIndex(1, count) < 1
+          ? codexClamp01((pct - codexPctFromIndex(1, count)) / (1 - codexPctFromIndex(1, count))) : pct;
+        var glow = 0.45 + 0.55 * progress;
+        var rate = codexSpeedFor(pct);
+        var starNodes = root.querySelectorAll('.ces-star');
+        for (var i = 0; i < starNodes.length; i++) {
+          var star = starNodes[i];
+          var dot = star.querySelector('.ces-star__dot');
+          var visibility = codexClamp01((progress - i / starNodes.length) / 0.22);
+          var brightness = codexStarBrightnessFor(i) * glow;
+          if (dot) {
+            dot.style.setProperty('--ces-b', brightness.toFixed(3));
+            dot.style.opacity = (visibility * (0.7 + 0.3 * brightness)).toFixed(3);
+          }
+          if (typeof star.getAnimations === 'function') {
+            var animations = star.getAnimations();
+            for (var j = 0; j < animations.length; j++) {
+              if (animations[j].playbackRate !== rate) animations[j].playbackRate = rate;
+            }
+          }
+        }
+        var ticks = root.querySelectorAll('.ces-tick');
+        for (var t = 0; t < ticks.length; t++) ticks[t].setAttribute('data-on', t <= index ? '1' : '0');
+        var track = root.querySelector('.ces-track');
+        if (track) {
+          track.setAttribute('aria-valuenow', String(index));
+          track.setAttribute('aria-valuetext', level.name);
+        }
+        var panel = root.closest ? root.closest('.model-picker-popover') : null;
+        if (panel) {
+          panel.setAttribute('data-effort', level.id);
+          var value = panel.querySelector('.effort-current-value');
+          if (value) {
+            value.textContent = level.name;
+            value.style.color = level.id === 'off' ? '' : codexValueColorFor(pct);
+          }
+          var trigger = document.getElementById('modelPickerBtn');
+          if (trigger) {
+            var reasoningLevel = trigger.querySelector('.reasoning-level');
+            if (reasoningLevel) {
+              reasoningLevel.textContent = level.name;
+              reasoningLevel.style.color = level.id === 'off' ? '' : codexValueColorFor(pct);
+            }
+            var previewLabel = '选择模型和思考强度：' + ((trigger.querySelector('.model-name') || {}).textContent || '') + '，' + level.name;
+            trigger.setAttribute('aria-label', previewLabel);
+            trigger.title = previewLabel;
+          }
+        }
+      }
+
+      function createCodexEffortSlider(preview) {
+        var count = AI_REASONING_EFFORTS.length;
+        var root = document.createElement('div');
+        root.className = 'ces-slider-root';
+        root.setAttribute('data-ces-part', 'root');
+        root.setAttribute('data-motion', 'full');
+        root.setAttribute('data-shape', 'dot');
+        root.setAttribute('data-twinkle', '0');
+        var track = document.createElement('div');
+        track.className = 'ces-track';
+        track.id = 'reasoningEffortSlider';
+        track.setAttribute('data-ces-part', 'track');
+        track.setAttribute('role', 'slider');
+        track.setAttribute('tabindex', '0');
+        track.setAttribute('aria-label', '思考强度');
+        track.setAttribute('aria-orientation', 'horizontal');
+        track.setAttribute('aria-valuemin', '0');
+        track.setAttribute('aria-valuemax', String(count - 1));
+        var visuals = document.createElement('div');
+        visuals.className = 'ces-visuals';
+        visuals.setAttribute('data-ces-part', 'visuals');
+        var fill = document.createElement('div');
+        fill.className = 'ces-fill';
+        fill.setAttribute('data-ces-part', 'fill');
+        var energy = document.createElement('div');
+        energy.className = 'ces-energy';
+        energy.setAttribute('data-ces-part', 'energy');
+        var sweep = document.createElement('div');
+        sweep.className = 'ces-energy__sweep';
+        sweep.setAttribute('data-ces-part', 'sweep');
+        energy.appendChild(sweep);
+        var stars = document.createElement('div');
+        stars.className = 'ces-stars';
+        stars.setAttribute('data-ces-part', 'stars');
+        var effects = document.createElement('span');
+        effects.className = 'ces-effects';
+        effects.setAttribute('data-ces-part', 'effects');
+        effects.setAttribute('aria-hidden', 'true');
+        stars.appendChild(effects);
+        for (var i = 0; i < CODEX_PARTICLES.length; i++) {
+          var star = document.createElement('span');
+          star.className = i % 3 === 0 ? 'ces-star ces-glint' : 'ces-star';
+          star.setAttribute('data-ces-part', 'star');
+          var duration = codexStarDurationFor(i);
+          star.style.top = CODEX_PARTICLES[i].y + '%';
+          star.style.animationDuration = duration.toFixed(3) + 's';
+          star.style.animationDelay = codexStarDelayFor(i, duration).toFixed(3) + 's';
+          var dot = document.createElement('span');
+          dot.className = 'ces-star__dot';
+          dot.setAttribute('data-ces-part', 'particle');
+          star.appendChild(dot);
+          stars.appendChild(star);
+        }
+        visuals.appendChild(fill);
+        visuals.appendChild(energy);
+        visuals.appendChild(stars);
+        track.appendChild(visuals);
+        for (var t = 0; t < count; t++) {
+          var tick = document.createElement('span');
+          tick.className = 'ces-tick';
+          tick.setAttribute('data-ces-part', 'tick');
+          tick.setAttribute('data-tick-index', String(t));
+          tick.style.left = codexKnobOffsetOf(codexPctFromIndex(t, count));
+          track.appendChild(tick);
+        }
+        var burstPlane = document.createElement('span');
+        burstPlane.className = 'ces-burst-plane';
+        burstPlane.setAttribute('data-ces-part', 'burst-plane');
+        burstPlane.setAttribute('aria-hidden', 'true');
+        track.appendChild(burstPlane);
+        var knobMotion = document.createElement('div');
+        knobMotion.className = 'ces-knob-motion';
+        knobMotion.setAttribute('data-ces-part', 'knob-motion');
+        var knob = document.createElement('div');
+        knob.className = 'ces-knob';
+        knob.setAttribute('data-ces-part', 'knob');
+        knobMotion.appendChild(knob);
+        track.appendChild(knobMotion);
+        root.appendChild(track);
+
+        var drag = null;
+        function trackPctAt(clientX) {
+          var rect = track.getBoundingClientRect();
+          var usable = rect.width - CODEX_KNOB_RADIUS * 2;
+          return usable > 0 ? codexClamp01((clientX - rect.left - CODEX_KNOB_RADIUS) / usable) : null;
+        }
+        function previewAt(clientX) {
+          var pct = trackPctAt(clientX);
+          if (pct === null) return;
+          drag.pct = pct;
+          drag.index = Math.max(0, Math.min(count - 1, Math.round(pct * (count - 1))));
+          paintCodexEffort(root, pct, drag.index);
+        }
+        function finishDrag(event, cancel) {
+          if (!drag) return;
+          if (event && event.pointerId !== undefined && drag.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+          var chosenIndex = drag.index;
+          drag = null;
+          try { if (track.hasPointerCapture && track.hasPointerCapture(event && event.pointerId)) track.releasePointerCapture(event.pointerId); } catch (error) {}
+          if (cancel) {
+            updateModelPickerTrigger();
+            updateModelPickerPanel();
+            return;
+          }
+          applyReasoningEffort(AI_REASONING_EFFORTS[chosenIndex].id);
+        }
+        track.addEventListener('pointerdown', function (event) {
+          if (chat.busy || (event.button !== undefined && event.button !== 0)) return;
+          event.preventDefault();
+          drag = { pointerId: event.pointerId, pct: 0, index: codexEffortIndex(aiPreferences.reasoningEffort) };
+          if (event.clientX !== undefined) previewAt(event.clientX);
+          track.focus({ preventScroll: true });
+          try { if (track.setPointerCapture && event.pointerId !== undefined) track.setPointerCapture(event.pointerId); } catch (error) {}
+        });
+        track.addEventListener('pointermove', function (event) {
+          if (!drag) return;
+          if (event.pointerId !== undefined && drag.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+          previewAt(event.clientX);
+        });
+        track.addEventListener('pointerup', function (event) { finishDrag(event, false); });
+        track.addEventListener('pointercancel', function (event) { finishDrag(event, true); });
+        track.addEventListener('lostpointercapture', function (event) { if (drag) finishDrag(event, false); });
+        track.addEventListener('keydown', function (event) {
+          if (chat.busy) return;
+          var index = codexEffortIndex(aiPreferences.reasoningEffort);
+          var next = null;
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = Math.max(0, index - 1);
+          else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = Math.min(count - 1, index + 1);
+          else if (event.key === 'Home') next = 0;
+          else if (event.key === 'End') next = count - 1;
+          if (next === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          applyReasoningEffort(AI_REASONING_EFFORTS[next].id);
+        });
+        track.addEventListener('click', function (event) { event.stopPropagation(); });
+        root._codexSlider = { track: track };
+        return root;
+      }
+
+      function updateModelPickerTrigger() {
+        if (!modelPickerBtn) return;
+        var model = getAiModel(aiPreferences.model) || getAiModel(DEFAULT_AI_MODEL);
+        var effort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
+        var nameEl = modelPickerBtn.querySelector('.model-name');
+        var effortEl = modelPickerBtn.querySelector('.reasoning-level');
+        if (nameEl) nameEl.textContent = model.name;
+        var effortIndex = codexEffortIndex(effort.id);
+        var effortPct = codexPctFromIndex(effortIndex, AI_REASONING_EFFORTS.length);
+        var effortColor = effort.id === 'off' ? '' : codexValueColorFor(effortPct);
+        if (effortEl) {
+          effortEl.textContent = effort.name;
+          effortEl.style.color = effortColor;
+        }
+        var label = '选择模型和思考强度：' + model.name + '，' + effort.name;
+        modelPickerBtn.setAttribute('aria-label', label);
+        modelPickerBtn.title = label;
+      }
+
+      function syncModelControlsState() {
+        if (modelPickerBtn) modelPickerBtn.disabled = chat.busy;
+        if (!modelPickerPopover) return;
+        modelPickerPopover.querySelectorAll('button').forEach(function (control) { control.disabled = chat.busy; });
+        var root = modelPickerPopover.querySelector('.ces-slider-root');
+        if (root) {
+          root.setAttribute('data-busy', chat.busy ? '1' : '0');
+          var track = root.querySelector('.ces-track');
+          if (track) {
+            track.tabIndex = chat.busy ? -1 : 0;
+            track.setAttribute('aria-disabled', chat.busy ? 'true' : 'false');
+          }
+        }
+      }
+
+      function updateModelPickerPanel() {
+        if (!modelPickerPopover) return;
+        var model = getAiModel(aiPreferences.model) || getAiModel(DEFAULT_AI_MODEL);
+        var preferenceEffort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
+        var effortIndex = codexEffortIndex(preferenceEffort.id);
+        var sliderRoot = modelPickerPopover.querySelector('.ces-slider-root');
+        modelPickerPopover.querySelectorAll('[data-model-option]').forEach(function (option) {
+          option.setAttribute('aria-checked', option.getAttribute('data-model-option') === model.id ? 'true' : 'false');
+        });
+        var currentModel = modelPickerPopover.querySelector('.model-picker-cell-value');
+        if (currentModel) currentModel.textContent = model.name;
+        if (sliderRoot) paintCodexEffort(sliderRoot, codexPctFromIndex(effortIndex, AI_REASONING_EFFORTS.length), effortIndex);
+        syncModelControlsState();
+        updateModelPickerTrigger();
+      }
+
+      function applyModelSelection(modelId) {
+        if (chat.busy || !getAiModel(modelId)) return;
+        var previousModelId = aiPreferences.model;
+        var previousModel = getAiModel(previousModelId) || getAiModel(DEFAULT_AI_MODEL);
+        var nextModel = getAiModel(modelId);
+        aiPreferences.model = modelId;
+        saveAiPreferences();
+        updateModelPickerTrigger();
+        updateModelPickerPanel();
+        if (previousModelId !== modelId) {
+          var conversation = getActiveConversation();
+          if (conversation) {
+            var changedAt = Date.now();
+            appendConversationEvent(conversation, 'model/switch', {
+              from: previousModelId,
+              to: modelId,
+              fromName: previousModel ? previousModel.name : previousModelId,
+              toName: nextModel.name
+            }, changedAt);
+            conversation.updatedAt = changedAt;
+            saveHistoryState();
+            var switchMessage = conversation.messages[conversation.messages.length - 1];
+            if (thread && switchMessage && switchMessage.role === 'model-switch') {
+              var stickToBottom = isNearBottom();
+              thread.appendChild(createModelSwitchStep(switchMessage));
+              if (stickToBottom) scrollToBottom();
+            }
+            renderComposerStats();
+            renderSessionList();
+            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
+          }
+        }
+      }
+
+      function applyReasoningEffort(effortId) {
+        if (chat.busy || !getAiEffort(effortId)) return;
+        aiPreferences.reasoningEffort = effortId;
+        saveAiPreferences();
+        updateModelPickerTrigger();
+        updateModelPickerPanel();
+      }
+
+      function positionModelPicker() {
+        if (!modelPickerPopover || !modelPickerBtn) return;
+        var triggerRect = modelPickerBtn.getBoundingClientRect();
+        var width = modelPickerPopover.offsetWidth;
+        var height = modelPickerPopover.offsetHeight;
+        var gutter = 8;
+        var left = Math.max(gutter, Math.min(triggerRect.right - width, window.innerWidth - width - gutter));
+        var top = triggerRect.top - height - 10;
+        if (top < gutter) top = triggerRect.bottom + 10;
+        if (top + height > window.innerHeight - gutter) top = Math.max(gutter, window.innerHeight - height - gutter);
+        modelPickerPopover.style.left = Math.round(left) + 'px';
+        modelPickerPopover.style.top = Math.round(top) + 'px';
+      }
+
+      function closeModelPicker(restoreFocus) {
+        if (!modelPickerPopover) return;
+        modelPickerPopover.remove();
+        modelPickerPopover = null;
+        if (modelPickerBtn) {
+          modelPickerBtn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && modelPickerBtn.isConnected) modelPickerBtn.focus();
+        }
+      }
+
+      function showModelPickerPane(panel, pane, focus) {
+        if (!panel) return;
+        panel.setAttribute('data-pane', pane);
+        var rootPane = panel.querySelector('[data-model-pane="root"]');
+        var modelPane = panel.querySelector('[data-model-pane="model"]');
+        if (rootPane) rootPane.hidden = pane !== 'root';
+        if (modelPane) modelPane.hidden = pane !== 'model';
+        if (pane === 'model') {
+          var searchInput = panel.querySelector('.model-picker-search-input');
+          if (searchInput) {
+            searchInput.value = '';
+            filterModelPickerOptions(panel, '');
+          }
+          positionModelPicker();
+        } else {
+          positionModelPicker();
+        }
+        if (!focus) return;
+        if (pane === 'model') {
+          var target = panel.querySelector('.model-picker-search-input')
+            || panel.querySelector('.model-option[aria-checked="true"]')
+            || panel.querySelector('.model-option');
+          if (target) target.focus({ preventScroll: true });
+        } else {
+          var cell = panel.querySelector('[data-open-model-list]');
+          if (cell) cell.focus({ preventScroll: true });
+        }
+      }
+
+      function filterModelPickerOptions(panel, rawQuery) {
+        var input = panel.querySelector('.model-picker-search-input');
+        var query = String(rawQuery === undefined ? (input ? input.value : '') : rawQuery).trim().toLowerCase();
+        var options = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]'));
+        var visibleCount = 0;
+        options.forEach(function (option) {
+          var model = getAiModel(option.getAttribute('data-model-option'));
+          var haystack = ((model ? model.name : '') + ' ' + option.getAttribute('data-model-option')).toLowerCase();
+          var matches = !query || haystack.indexOf(query) !== -1;
+          option.hidden = !matches;
+          if (matches) visibleCount++;
+        });
+        var group = panel.querySelector('.model-option-group');
+        var list = panel.querySelector('.model-option-list');
+        var empty = panel.querySelector('.model-picker-empty');
+        var clear = panel.querySelector('.model-picker-search-clear');
+        if (group) group.hidden = visibleCount === 0;
+        if (list) list.hidden = visibleCount === 0;
+        if (empty) empty.hidden = visibleCount !== 0;
+        if (clear) clear.hidden = !(input && input.value !== '');
+        if (modelPickerPopover === panel) positionModelPicker();
+      }
+
+      function openModelPicker() {
+        if (!modelPickerBtn || chat.busy) return;
+        closeUsagePopover(false);
+        closeWorkspacePicker(false);
+        closeModelPicker(false);
+        var panel = document.createElement('div');
+        panel.className = 'model-picker-popover';
+        panel.id = 'modelPickerPanel';
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '模型与思考强度');
+        panel.tabIndex = -1;
+
+        var rootPane = document.createElement('div');
+        rootPane.className = 'model-picker-root';
+        rootPane.setAttribute('data-model-pane', 'root');
+        var modelCell = document.createElement('button');
+        modelCell.type = 'button';
+        modelCell.className = 'model-picker-cell';
+        modelCell.setAttribute('data-open-model-list', '');
+        modelCell.title = '选择模型';
+        modelCell.innerHTML = '<span class="model-picker-cell-label">模型</span><span class="model-picker-cell-value"></span><svg class="icon model-picker-cell-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>';
+        modelCell.addEventListener('click', function () { showModelPickerPane(panel, 'model', true); });
+        rootPane.appendChild(modelCell);
+
+        var effortSection = document.createElement('section');
+        effortSection.className = 'effort-section';
+        effortSection.setAttribute('data-effort-section', '');
+        effortSection.setAttribute('aria-label', '思考强度');
+        var effortHeading = document.createElement('div');
+        effortHeading.className = 'model-picker-heading';
+        var effortHeadingLabel = document.createElement('span');
+        effortHeadingLabel.textContent = '思考强度';
+        var effortHeadingValue = document.createElement('span');
+        effortHeadingValue.className = 'effort-current-value';
+        effortHeading.appendChild(effortHeadingLabel);
+        effortHeading.appendChild(effortHeadingValue);
+        var effortControl = createCodexEffortSlider();
+        effortSection.appendChild(effortHeading);
+        effortSection.appendChild(effortControl);
+        rootPane.appendChild(effortSection);
+
+        var modelPane = document.createElement('div');
+        modelPane.className = 'model-picker-model-pane';
+        modelPane.setAttribute('data-model-pane', 'model');
+        modelPane.setAttribute('role', 'group');
+        modelPane.setAttribute('aria-label', '模型');
+        modelPane.hidden = true;
+        var search = document.createElement('div');
+        search.className = 'model-picker-search';
+        search.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="model-picker-search-input" type="text" role="searchbox" aria-label="搜索模型…" aria-controls="modelPickerOptions" placeholder="搜索模型…" autocomplete="off" spellcheck="false"><button class="model-picker-search-clear" type="button" aria-label="清空模型搜索" hidden>&times;</button>';
+        var searchInput = search.querySelector('.model-picker-search-input');
+        var searchClear = search.querySelector('.model-picker-search-clear');
+        searchInput.addEventListener('input', function () { filterModelPickerOptions(panel); });
+        searchClear.addEventListener('click', function () {
+          searchInput.value = '';
+          filterModelPickerOptions(panel);
+          searchInput.focus({ preventScroll: true });
+        });
+        search.addEventListener('keydown', function (event) {
+          if (event.key === 'ArrowDown') {
+            var first = panel.querySelector('[data-model-option]:not([hidden])');
+            if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
+          } else if (event.key === 'Enter' && searchInput.value.trim() !== '') {
+            var matches = panel.querySelectorAll('[data-model-option]:not([hidden])');
+            if (matches.length === 1) { event.preventDefault(); matches[0].click(); }
+          }
+        });
+        modelPane.appendChild(search);
+        var modelList = document.createElement('div');
+        modelList.className = 'model-option-list';
+        modelList.id = 'modelPickerOptions';
+        modelList.setAttribute('role', 'menu');
+        modelList.setAttribute('aria-label', '模型');
+        var modelGroup = document.createElement('div');
+        modelGroup.className = 'model-option-group';
+        modelGroup.setAttribute('role', 'group');
+        modelGroup.setAttribute('aria-labelledby', 'modelPickerProviderLabel');
+        var providerLabel = document.createElement('div');
+        providerLabel.className = 'model-option-group-label';
+        providerLabel.id = 'modelPickerProviderLabel';
+        providerLabel.textContent = 'DeepSeek API';
+        modelGroup.appendChild(providerLabel);
+        AI_MODELS.forEach(function (model) {
+          var option = document.createElement('button');
+          option.type = 'button';
+          option.className = 'model-option';
+          option.setAttribute('role', 'menuitemradio');
+          option.setAttribute('data-model-option', model.id);
+          option.setAttribute('aria-checked', 'false');
+          option.tabIndex = -1;
+          option.title = '请求模型 ID：' + model.id;
+          option.innerHTML = '<span class="model-option-copy"><span class="model-option-name"></span></span><svg class="icon model-option-check" aria-hidden="true"><use href="#i-check"/></svg>';
+          option.querySelector('.model-option-name').textContent = model.name;
+          option.addEventListener('click', function () {
+            applyModelSelection(model.id);
+            closeModelPicker(true);
+          });
+          option.addEventListener('keydown', function (event) {
+            var visible = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]:not([hidden])'));
+            var index = visible.indexOf(option);
+            var next = null;
+            if (event.key === 'ArrowDown') next = visible[(index + 1) % visible.length];
+            else if (event.key === 'ArrowUp') next = visible[(index - 1 + visible.length) % visible.length];
+            else if (event.key === 'Home') next = visible[0];
+            else if (event.key === 'End') next = visible[visible.length - 1];
+            if (next) { event.preventDefault(); next.focus({ preventScroll: true }); }
+          });
+          modelGroup.appendChild(option);
+        });
+        modelList.appendChild(modelGroup);
+        modelPane.appendChild(modelList);
+        var empty = document.createElement('div');
+        empty.className = 'model-picker-empty';
+        empty.setAttribute('role', 'status');
+        empty.textContent = '没有匹配的模型';
+        empty.hidden = true;
+        modelPane.appendChild(empty);
+
+        panel.appendChild(rootPane);
+        panel.appendChild(modelPane);
+        document.body.appendChild(panel);
+        modelPickerPopover = panel;
+        modelPickerBtn.setAttribute('aria-expanded', 'true');
+        updateModelPickerPanel();
+        showModelPickerPane(panel, 'root', false);
+        positionModelPicker();
+        modelCell.focus({ preventScroll: true });
+      }
+
+      modelPickerBtn.addEventListener('click', function (event) {
+        event.stopPropagation();
+        if (modelPickerPopover) closeModelPicker(true);
+        else openModelPicker();
+      });
+      document.addEventListener('click', function (event) {
+        if (!modelPickerPopover) return;
+        if (modelPickerPopover.contains(event.target) || (modelPickerBtn && modelPickerBtn.contains(event.target))) return;
+        closeModelPicker(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !modelPickerPopover) return;
+        event.preventDefault();
+        if (modelPickerPopover.getAttribute('data-pane') === 'model') {
+          showModelPickerPane(modelPickerPopover, 'root', true);
+          return;
+        }
+        closeModelPicker(true);
+      });
+      window.addEventListener('resize', function () {
+        if (modelPickerPopover) closeModelPicker(false);
+      });
+
+      document.addEventListener('click', function (event) {
+        if (!usagePopover) return;
+        if (usagePopover.contains(event.target)) return;
+        if (usagePopoverTrigger && usagePopoverTrigger.contains(event.target)) return;
+        closeUsagePopover(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !usagePopover) return;
+        event.preventDefault();
+        closeUsagePopover(true);
+      });
+      if (conversationScroll) conversationScroll.addEventListener('scroll', function () {
+        if (usagePopover) closeUsagePopover(false);
+      }, { passive: true });
+      window.addEventListener('resize', function () {
+        if (usagePopover) closeUsagePopover(false);
+      });
+
+      function createUserTurn(text, time) {
+        var userTurn = document.createElement('div');
+        userTurn.className = 'user-turn';
+        var bubble = document.createElement('div');
+        bubble.className = 'user-bubble';
+        bubble.textContent = text;
+        userTurn.appendChild(bubble);
+        var actions = document.createElement('div');
+        actions.className = 'message-actions';
+        actions.setAttribute('role', 'group');
+        actions.setAttribute('aria-label', '用户消息操作');
+        appendMessageTime(actions, time);
+        appendCopyAction(actions, text);
+        userTurn.appendChild(actions);
+        return userTurn;
+      }
+
+      function createModelSwitchStep(message) {
+        var row = document.createElement('div');
+        row.className = 'model-switch-step';
+        row.setAttribute('role', 'note');
+        row.setAttribute('aria-label', message.content);
+        var lineBefore = document.createElement('span');
+        lineBefore.className = 'model-switch-line';
+        lineBefore.setAttribute('aria-hidden', 'true');
+        var label = document.createElement('span');
+        label.className = 'model-switch-label';
+        label.textContent = message.content;
+        var lineAfter = document.createElement('span');
+        lineAfter.className = 'model-switch-line';
+        lineAfter.setAttribute('aria-hidden', 'true');
+        row.appendChild(lineBefore);
+        row.appendChild(label);
+        row.appendChild(lineAfter);
+        return row;
+      }
+
+      function renderStoredAssistant(message, conversation) {
+        var element = assistantTemplate.cloneNode(true);
+        var isError = !!(message.error && typeof message.error.message === 'string');
+        element.setAttribute('data-status', isError ? 'error' : 'done');
+        element.removeAttribute('aria-busy');
+        var body = element.querySelector('.assistant-body');
+        body.innerHTML = assistantMarkdown.renderMarkdown(message.content || '');
+        var modelLabel = element.querySelector('.assistant-model');
+        if (modelLabel) modelLabel.textContent = message.model || DEFAULT_AI_MODEL;
+        var reasoningRow = element.querySelector('.reasoning-row');
+        var reasoningBody = element.querySelector('.reasoning-body');
+        if (message.reasoning) {
+          var reasoningState = { reasoningSeen: true, reasoning: message.reasoning };
+          reasoningRow.hidden = false;
+          reasoningRow.setAttribute('aria-expanded', 'false');
+          reasoningRow.querySelector('.reasoning-label').textContent =
+            '已思考 ' + Math.max(1, Math.round((message.reasoningMs || 0) / 1000)) + ' 秒';
+          reasoningBody.hidden = true;
+          reasoningBody.textContent = message.reasoning;
+          wireReasoningToggle(reasoningRow, reasoningBody, reasoningState);
+        } else {
+          reasoningRow.hidden = true;
+          reasoningBody.hidden = true;
+        }
+        if (!isError && (message.finishReason === 'length' || message.finishReason === 'max_tokens' || message.maxTokens === true)) {
+          var note = document.createElement('p');
+          note.className = 'assistant-note';
+          note.textContent = '回答已达到长度上限，内容可能未完整。';
+          element.appendChild(note);
+        }
+        renderAssistantProcess(element, message, conversation);
+        if (isError) appendTurnErrorBox(element, message.error.message);
+        else attachAssistantFooter(element, message, conversation);
+        return element;
+      }
+
+      function syncTrajectoryConversation(conversation) {
+        if (!conversation || trajectoryConversationId === conversation.id) return;
+        trajectoryConversationId = conversation.id;
+        trajectorySearch = '';
+        trajectoryCollapsedTurns = Object.create(null);
+        trajectorySelectedRowId = null;
+        trajectoryInspectorTab = 'overview';
+      }
+
+      function renderConversation(conversation) {
+        if (!thread) return;
+        syncTrajectoryConversation(conversation);
+        stopActiveSpeech();
+        closeUsagePopover(false);
+        thread.textContent = '';
+        conversation.messages.forEach(function (message) {
+          if (message.role === 'user') thread.appendChild(createUserTurn(message.content, message.time));
+          else if (message.role === 'assistant') thread.appendChild(renderStoredAssistant(message, conversation));
+          else if (message.role === 'model-switch') thread.appendChild(createModelSwitchStep(message));
+        });
+        setView('chat', conversation.title || '新会话');
+        updateWorkspaceContext();
+        scrollToBottom();
+        requestAnimationFrame(scrollToBottom);
+        renderComposerStats();
+        applyConversationView();
+      }
+
+      function conversationMatchesSearch(conversation, terms) {
+        if (!terms.length) return true;
+        var haystack = conversation.title + ' ' + getWorkspaceName(conversation.workspaceId) + ' ' + conversation.id;
+        for (var i = 0; i < conversation.messages.length; i++) {
+          haystack += ' ' + conversation.messages[i].content;
+          if (conversation.messages[i].error && conversation.messages[i].error.message) {
+            haystack += ' ' + conversation.messages[i].error.message;
+          }
+        }
+        haystack = haystack.toLowerCase();
+        for (var j = 0; j < terms.length; j++) {
+          if (haystack.indexOf(terms[j]) < 0) return false;
+        }
+        return true;
+      }
+
+      function orderedConversations(items) {
+        var leading = [];
+        var rest = [];
+        items.forEach(function (conversation) {
+          if (conversation.pinned && !conversation.archived) leading.push(conversation);
+          else rest.push(conversation);
+        });
+        function arrange(list) {
+          if (viewOptions.orderBy === 'updated') {
+            return list.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+          }
+          return list.slice();
+        }
+        return arrange(leading).concat(arrange(rest));
+      }
+
+      function appendEmptySessions(text, offerViewOthers) {
+        var empty = document.createElement('div');
+        empty.className = 'session-empty';
+        empty.textContent = text;
+        if (offerViewOthers) {
+          var action = document.createElement('button');
+          action.type = 'button';
+          action.className = 'session-empty-action';
+          action.textContent = '查看其他会话';
+          action.addEventListener('click', function () { applyViewOption('archive', 'default'); });
+          empty.appendChild(document.createElement('br'));
+          empty.appendChild(action);
+        }
+        sessionList.appendChild(empty);
+      }
+
+      // Early levels use a regular 12px step; deeper levels compact to `deepStep`
+      // without flattening. Sessions align with the text of their parent heading.
+      function workspaceTreeIndent(depth, deepStep) {
+        var resolved = Math.max(0, Math.min(1024, Math.floor(Number(depth) || 0)));
+        return 10 + Math.min(resolved, 4) * 12 + Math.max(0, resolved - 4) * deepStep;
+      }
+
+      function appendSessionButton(conversation, depth) {
+        var row = document.createElement('div');
+        row.className = 'session-row';
+        row.setAttribute('data-conversation-id', conversation.id);
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'session' + (conversation.id === chat.activeId ? ' active' : '') + (conversation.archived ? ' archived' : '');
+        // A conversation is a leaf beneath its workspace: align its label with the
+        // workspace chevron instead of adding another full text-indent step.
+        if (depth > 0) button.style.paddingLeft = workspaceTreeIndent(depth, 5) + 'px';
+        if (depth >= 12) button.classList.add('session-deep');
+        button.setAttribute('role', 'treeitem');
+        button.setAttribute('title', conversation.archived ? conversation.title + '（已归档）' : conversation.title);
+        if (conversation.id === chat.activeId) button.setAttribute('aria-current', 'true');
+        if (conversation.unread) {
+          var unreadDot = document.createElement('span');
+          unreadDot.className = 'session-unread-dot';
+          unreadDot.title = '未读';
+          unreadDot.setAttribute('role', 'img');
+          unreadDot.setAttribute('aria-label', '未读');
+          button.appendChild(unreadDot);
+        }
+        if (chat.busy && conversation.id === chat.activeId) {
+          var state = document.createElement('span');
+          state.className = 'session-state';
+          state.textContent = '进行中';
+          button.appendChild(state);
+        }
+        var label = document.createElement('span');
+        label.className = 'session-label';
+        label.textContent = conversation.title;
+        var time = document.createElement('span');
+        time.className = 'session-time';
+        time.textContent = formatRelativeTime(conversation.updatedAt);
+        button.appendChild(label);
+        button.appendChild(time);
+        if (conversation.pinned && !conversation.archived) {
+          var pinIndicator = document.createElement('span');
+          pinIndicator.className = 'session-pin-indicator';
+          pinIndicator.title = '已置顶';
+          pinIndicator.setAttribute('role', 'img');
+          pinIndicator.setAttribute('aria-label', '已置顶');
+          pinIndicator.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg>';
+          button.appendChild(pinIndicator);
+        }
+        button.addEventListener('click', function () { openConversation(conversation.id); });
+        row.appendChild(button);
+        var actions = document.createElement('div');
+        actions.className = 'session-row-actions';
+        var menuButton = document.createElement('button');
+        menuButton.type = 'button';
+        menuButton.className = 'icon-btn session-menu-btn';
+        menuButton.setAttribute('aria-label', '会话“' + conversation.title + '”的操作');
+        menuButton.title = '会话操作';
+        menuButton.setAttribute('aria-haspopup', 'menu');
+        menuButton.setAttribute('aria-expanded', 'false');
+        menuButton.setAttribute('aria-controls', 'sessionActionsMenu');
+        menuButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>';
+        menuButton.addEventListener('click', function (event) {
+          event.stopPropagation();
+          menuButton.focus({ preventScroll: true });
+          toggleSessionActionsMenu(conversation.id, menuButton);
+        });
+        menuButton.addEventListener('keydown', function (event) {
+          if (event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          event.stopPropagation();
+          menuButton.focus({ preventScroll: true });
+          openSessionActionsMenu(conversation.id, menuButton, true);
+        });
+        actions.appendChild(menuButton);
+        var archiveButton = document.createElement('button');
+        archiveButton.type = 'button';
+        archiveButton.className = 'icon-btn session-archive';
+        archiveButton.setAttribute('aria-label', conversation.archived ? '取消归档' : '归档会话');
+        archiveButton.title = conversation.archived ? '取消归档' : '归档会话';
+        archiveButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#' +
+          (conversation.archived ? 'i-unarchive' : 'i-archive') + '"/></svg>';
+        archiveButton.addEventListener('click', function (event) {
+          event.stopPropagation();
+          toggleArchived(conversation.id);
+        });
+        actions.appendChild(archiveButton);
+        if (!conversation.archived) {
+          var pinButton = document.createElement('button');
+          pinButton.type = 'button';
+          pinButton.className = 'icon-btn session-pin' + (conversation.pinned ? ' is-pinned' : '');
+          pinButton.setAttribute('aria-label', conversation.pinned ? '取消置顶' : '置顶会话');
+          pinButton.title = conversation.pinned ? '取消置顶' : '置顶会话';
+          pinButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg>';
+          pinButton.addEventListener('click', function (event) {
+            event.stopPropagation();
+            toggleConversationPin(conversation.id);
+          });
+          actions.appendChild(pinButton);
+        }
+        row.appendChild(actions);
+        sessionList.appendChild(row);
+      }
+
+      function matchesArchivedFilter(conversation, filter) {
+        if (filter === 'only') return !!conversation.archived;
+        if (filter === 'show') return true;
+        return !conversation.archived;
+      }
+
+      function getWorkspaceChildren(parentId) {
+        return workspaces.filter(function (workspace) {
+          return (workspace.parentId || null) === (parentId || null);
+        });
+      }
+
+      function subtreeHasMatches(workspaceId, matched) {
+        for (var i = 0; i < matched.length; i++) {
+          if (matched[i].workspaceId === workspaceId) return true;
+        }
+        var children = getWorkspaceChildren(workspaceId);
+        for (var j = 0; j < children.length; j++) {
+          if (subtreeHasMatches(children[j].id, matched)) return true;
+        }
+        return false;
+      }
+
+      function closeWorkspaceActionsMenu(restoreFocus) {
+        var trigger = workspaceActionsTrigger;
+        if (workspaceActionsMenu) workspaceActionsMenu.hidden = true;
+        workspaceActionsTargetId = null;
+        workspaceActionsTrigger = null;
+        if (!trigger) return;
+        trigger.setAttribute('aria-expanded', 'false');
+        var group = trigger.closest('.workspace-group');
+        if (group) group.classList.remove('menu-open');
+        if (restoreFocus && trigger.isConnected) trigger.focus();
+      }
+
+      function positionWorkspaceActionsMenu() {
+        if (!workspaceActionsMenu || !workspaceActionsTrigger) return;
+        var triggerRect = workspaceActionsTrigger.getBoundingClientRect();
+        var menuRect = workspaceActionsMenu.getBoundingClientRect();
+        var gutter = 8;
+        var maxLeft = Math.max(gutter, window.innerWidth - menuRect.width - gutter);
+        var left = Math.min(maxLeft, Math.max(gutter, triggerRect.right - menuRect.width));
+        var top = triggerRect.bottom + 4;
+        if (top + menuRect.height > window.innerHeight - gutter) top = triggerRect.top - menuRect.height - 4;
+        if (top < gutter) top = gutter;
+        workspaceActionsMenu.style.left = Math.round(left) + 'px';
+        workspaceActionsMenu.style.top = Math.round(top) + 'px';
+      }
+
+      function getWorkspaceActionMenuItems() {
+        if (!workspaceActionsMenu) return [];
+        return Array.prototype.slice.call(workspaceActionsMenu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+      }
+
+      function openWorkspaceActionsMenu(workspaceId, trigger, focusFirst) {
+        if (!workspaceActionsMenu || !trigger) return;
+        var workspace = getWorkspace(workspaceId);
+        if (!workspace || workspaceId === UNCATEGORIZED_WORKSPACE_ID) return;
+        closeViewOptions();
+        closeSessionActionsMenu(false);
+        workspaceActionsTargetId = workspaceId;
+        workspaceActionsTrigger = trigger;
+        trigger.setAttribute('aria-expanded', 'true');
+        var group = trigger.closest('.workspace-group');
+        if (group) group.classList.add('menu-open');
+        workspaceActionsMenu.setAttribute('aria-label', '工作区“' + workspace.name + '”的操作');
+        var hasUnarchived = conversations.some(function (conversation) {
+          return conversation.workspaceId === workspaceId && !conversation.archived;
+        });
+        var archiveAllButton = workspaceActionsMenu.querySelector('[data-workspace-action="archive-all"]');
+        if (archiveAllButton) {
+          archiveAllButton.disabled = !hasUnarchived;
+          archiveAllButton.title = hasUnarchived ? '' : '没有可归档的会话';
+        }
+        workspaceActionsMenu.hidden = false;
+        positionWorkspaceActionsMenu();
+        if (focusFirst) {
+          var items = getWorkspaceActionMenuItems();
+          if (items.length) items[0].focus();
+        }
+      }
+
+      function toggleWorkspaceActionsMenu(workspaceId, trigger) {
+        if (!workspaceActionsMenu || !trigger) return;
+        if (workspaceActionsTargetId === workspaceId && workspaceActionsTrigger === trigger && !workspaceActionsMenu.hidden) {
+          closeWorkspaceActionsMenu(true);
+          return;
+        }
+        closeWorkspaceActionsMenu(false);
+        openWorkspaceActionsMenu(workspaceId, trigger, false);
+      }
+
+      function getWorkspacePickerMenuItems() {
+        if (!workspacePickerMenu) return [];
+        return Array.prototype.slice.call(workspacePickerMenu.querySelectorAll('[role="menuitemradio"]:not(:disabled)'));
+      }
+
+      function positionWorkspacePickerMenu() {
+        if (!workspacePickerMenu || !workspacePickerBtn) return;
+        var triggerRect = workspacePickerBtn.getBoundingClientRect();
+        var menuRect = workspacePickerMenu.getBoundingClientRect();
+        var gutter = 8;
+        var left = Math.max(gutter, Math.min(triggerRect.left, window.innerWidth - menuRect.width - gutter));
+        var top = triggerRect.bottom + 4;
+        if (top + menuRect.height > window.innerHeight - gutter) top = Math.max(gutter, triggerRect.top - menuRect.height - 4);
+        workspacePickerMenu.style.left = Math.round(left) + 'px';
+        workspacePickerMenu.style.top = Math.round(top) + 'px';
+      }
+
+      function workspacePickerDepth(workspace) {
+        var depth = 0;
+        var seen = Object.create(null);
+        var parentId = workspace.parentId;
+        while (parentId && !seen[parentId]) {
+          seen[parentId] = true;
+          var parent = getWorkspace(parentId);
+          if (!parent) break;
+          depth += 1;
+          parentId = parent.parentId;
+        }
+        return depth;
+      }
+
+      function renderWorkspacePickerMenu() {
+        if (!workspacePickerMenu) return;
+        workspacePickerMenu.textContent = '';
+        workspaces.forEach(function (workspace) {
+          var option = document.createElement('button');
+          option.type = 'button';
+          option.className = 'workspace-picker-option';
+          option.setAttribute('role', 'menuitemradio');
+          option.setAttribute('aria-checked', workspace.id === activeWorkspaceId ? 'true' : 'false');
+          option.setAttribute('data-workspace-pick', workspace.id);
+          var pickerDepth = workspacePickerDepth(workspace);
+          option.setAttribute('data-workspace-depth', String(pickerDepth));
+          // Every level keeps its own indent: 12px for the first four, then a compact 6px step.
+          // This preserves 17 distinct hierarchy levels instead of flattening deep names.
+          option.style.paddingLeft = workspaceTreeIndent(pickerDepth, 6) + 'px';
+          option.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="workspace-picker-name"></span><svg class="icon workspace-picker-check" aria-hidden="true"><use href="#i-check"/></svg>';
+          option.querySelector('.workspace-picker-name').textContent = workspace.name;
+          option.title = workspace.name;
+          option.addEventListener('click', function () {
+            var workspaceId = workspace.id;
+            closeWorkspacePicker(false);
+            startSessionInWorkspace(workspaceId);
+            showToast('已选择工作区「' + workspace.name + '」');
+          });
+          workspacePickerMenu.appendChild(option);
+        });
+      }
+
+      function closeWorkspacePicker(restoreFocus) {
+        if (!workspacePickerMenu) return;
+        workspacePickerMenu.hidden = true;
+        if (workspacePickerBtn) {
+          workspacePickerBtn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && workspacePickerBtn.isConnected) workspacePickerBtn.focus();
+        }
+      }
+
+      function openWorkspacePicker(focusFirst) {
+        if (!workspacePickerMenu || !workspacePickerBtn) return;
+        closeViewOptions();
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        closeUsagePopover(false);
+        closeModelPicker(false);
+        renderWorkspacePickerMenu();
+        workspacePickerMenu.hidden = false;
+        workspacePickerBtn.setAttribute('aria-expanded', 'true');
+        positionWorkspacePickerMenu();
+        if (focusFirst) {
+          var items = getWorkspacePickerMenuItems();
+          var checked = workspacePickerMenu.querySelector('[role="menuitemradio"][aria-checked="true"]');
+          var target = checked || items[0];
+          if (target) target.focus();
+        }
+      }
+
+      if (workspacePickerBtn) {
+        workspacePickerBtn.addEventListener('click', function (event) {
+          event.stopPropagation();
+          if (workspacePickerMenu && !workspacePickerMenu.hidden) closeWorkspacePicker(true);
+          else openWorkspacePicker(false);
+        });
+        workspacePickerBtn.addEventListener('keydown', function (event) {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          if (!workspacePickerMenu || workspacePickerMenu.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            openWorkspacePicker(true);
+          }
+        });
+      }
+      document.addEventListener('click', function (event) {
+        if (!workspacePickerMenu || workspacePickerMenu.hidden) return;
+        if (workspacePickerMenu.contains(event.target)) return;
+        if (workspacePickerBtn && workspacePickerBtn.contains(event.target)) return;
+        closeWorkspacePicker(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (!workspacePickerMenu || workspacePickerMenu.hidden) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeWorkspacePicker(true);
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+        var items = getWorkspacePickerMenuItems();
+        if (!items.length) return;
+        var index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown') index = index < 0 ? 0 : (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') index = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') index = 0;
+        else index = items.length - 1;
+        event.preventDefault();
+        items[index].focus();
+      });
+      window.addEventListener('resize', function () {
+        if (workspacePickerMenu && !workspacePickerMenu.hidden) closeWorkspacePicker(false);
+      });
+
+      function formatTrajectoryClock(timestamp) {
+        var date = new Date(timestamp);
+        if (isNaN(date.getTime())) return '—';
+        return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ':'
+          + String(date.getSeconds()).padStart(2, '0');
+      }
+
+      function trajectoryPreview(text) {
+        var preview = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+        if (!preview) return '（无内容）';
+        return preview.length > 160 ? preview.slice(0, 160) + '…' : preview;
+      }
+
+      function trajectoryUsageMeta(usage) {
+        if (!isHistoryObject(usage)) return '';
+        var parts = [];
+        if (typeof usage.inputTokens === 'number') parts.push('输入 ' + formatExactTokens(usage.inputTokens) + ' tok');
+        if (typeof usage.cacheReadTokens === 'number') parts.push('缓存读取 ' + formatExactTokens(usage.cacheReadTokens) + ' tok');
+        if (typeof usage.cacheWriteTokens === 'number') parts.push('缓存写入 ' + formatExactTokens(usage.cacheWriteTokens) + ' tok');
+        if (typeof usage.outputTokens === 'number') parts.push('输出 ' + formatExactTokens(usage.outputTokens) + ' tok');
+        if (typeof usage.reasoningTokens === 'number') parts.push('其中推理 ' + formatExactTokens(usage.reasoningTokens) + ' tok');
+        return parts.join(' · ');
+      }
+
+      function buildTrajectoryTurns(conversation) {
+        var turns = [];
+        var byTurn = Object.create(null);
+        var active = null;
+        var modelHistory = [];
+        var promptSeen = false;
+        var stepCounter = 0;
+        var pendingTools = Object.create(null);
+
+        function addRow(turn, row, event) {
+          row.id = turn.turn + '-' + turn.rows.length;
+          row.turnNumber = turn.turn;
+          stepCounter += 1;
+          row.stepNumber = stepCounter;
+          if (event) {
+            row.eventType = event.type;
+            row.eventSeq = event.seq;
+            row.eventTime = event.time;
+            row.eventData = event.data || {};
+          }
+          turn.rows.push(row);
+          return row;
+        }
+        function statusLabel(status) {
+          if (status === 'completed') return '已完成';
+          if (status === 'max-tokens') return '已达到长度上限';
+          if (status === 'error') return '失败';
+          return '进行中';
+        }
+
+        (conversation.events || []).forEach(function (event) {
+          var data = event.data || {};
+          if (event.type === 'turn/start') {
+            var existingTurn = byTurn[data.turn];
+            if (existingTurn && existingTurn.syntheticTurn) {
+              active = existingTurn;
+              active.syntheticTurn = false;
+              active.startTime = event.time;
+              active.endTime = null;
+              active.timed = data.timed === true;
+              active.durationMs = null;
+              active.status = 'pending';
+              active.model = DEFAULT_AI_MODEL;
+              active.reasoningEffort = DEFAULT_AI_REASONING_EFFORT;
+              active.reasoningMs = 0;
+              active.errorMessage = '';
+            } else {
+              active = {
+                turn: data.turn, startTime: event.time, endTime: null, timed: data.timed === true,
+                durationMs: null, status: 'pending', model: DEFAULT_AI_MODEL, reasoningEffort: DEFAULT_AI_REASONING_EFFORT,
+                reasoningMs: 0, rows: [], errorMessage: ''
+              };
+              turns.push(active);
+              byTurn[data.turn] = active;
+            }
+            return;
+          }
+          if (event.type === 'model/switch') {
+            var switchTurn = active;
+            if (!switchTurn) {
+              var nextSwitchTurn = 0;
+              turns.forEach(function (candidateTurn) { if (candidateTurn.turn > nextSwitchTurn) nextSwitchTurn = candidateTurn.turn; });
+              nextSwitchTurn += 1;
+              switchTurn = {
+                turn: nextSwitchTurn, startTime: event.time, endTime: event.time, timed: false,
+                durationMs: null, status: 'completed', model: DEFAULT_AI_MODEL, reasoningEffort: DEFAULT_AI_REASONING_EFFORT,
+                reasoningMs: 0, rows: [], errorMessage: '', syntheticTurn: true
+              };
+              turns.push(switchTurn);
+              byTurn[nextSwitchTurn] = switchTurn;
+              active = switchTurn;
+            }
+            addRow(switchTurn, {
+              kind: 'model', tag: '切换模型', title: '切换模型',
+              preview: trajectoryPreview(data.fromName + '→' + data.toName),
+              detail: '切换模型 ' + data.fromName + '→' + data.toName + '（' + data.from + ' → ' + data.to + '）',
+              time: event.time, metric: ''
+            }, event);
+            return;
+          }
+          if (!active) return;
+          if (typeof data.turn === 'number' && byTurn[data.turn]) active = byTurn[data.turn];
+          var turn = active;
+          if (event.type === 'request/config') {
+            turn.model = data.model;
+            turn.reasoningEffort = data.reasoningEffort;
+          } else if (event.type === 'system/message') {
+            addRow(turn, {
+              kind: 'system', tag: '系统', title: promptSeen ? '系统提示词更新' : '系统提示词',
+              preview: trajectoryPreview(data.text), detail: data.text, time: event.time, metric: ''
+            }, event);
+            promptSeen = true;
+          } else if (event.type === 'context/inject') {
+            var contextText = formatHistoryContext(modelHistory);
+            addRow(turn, {
+              kind: 'context', tag: '上下文', title: '上下文注入',
+              preview: '会话历史 · ' + data.count + ' 条历史消息',
+              detail: contextText, time: event.time, metric: data.count + ' 条历史'
+            }, event);
+          } else if (event.type === 'user/message') {
+            addRow(turn, {
+              kind: 'user', tag: '用户', title: '用户消息', preview: trajectoryPreview(data.content),
+              detail: data.content, time: data.timeKnown === false ? null : event.time, metric: ''
+            }, event);
+            modelHistory.push({ role: 'user', content: data.content });
+          } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            var isFinal = event.type === 'assistant/message';
+            var usage = isFinal ? data.usage : null;
+            if (typeof data.reasoningMs === 'number' && data.reasoningMs > turn.reasoningMs) turn.reasoningMs = data.reasoningMs;
+            if (data.reasoning) {
+              var reasoningMetric = '';
+              if (usage && typeof usage.reasoningTokens === 'number') reasoningMetric = formatCompactTokens(usage.reasoningTokens) + ' tok';
+              else if (typeof data.reasoningMs === 'number') reasoningMetric = '思考 ' + formatCompactDuration(data.reasoningMs);
+              addRow(turn, {
+                kind: 'reasoning', tag: '思考', title: isFinal ? '思考' : '思考（失败尝试）',
+                preview: trajectoryPreview(data.reasoning), detail: data.reasoning,
+                time: event.time, metric: reasoningMetric, usage: usage || null,
+                durationMs: typeof data.reasoningMs === 'number' ? data.reasoningMs : null,
+                attempt: !isFinal
+              }, event);
+            }
+            if (data.content && data.content.trim()) {
+              var outputMetric = '';
+              if (usage && typeof usage.outputTokens === 'number') {
+                var nonReasoningTokens = usage.outputTokens - (usage.reasoningTokens || 0);
+                outputMetric = formatCompactTokens(Math.max(0, nonReasoningTokens)) + ' tok';
+              }
+              addRow(turn, {
+                kind: 'output', tag: '输出', title: isFinal ? '输出' : '输出（失败尝试）',
+                preview: trajectoryPreview(data.content), detail: data.content,
+                detailMeta: usage ? trajectoryUsageMeta(usage) : '',
+                time: event.time, metric: outputMetric, usage: usage || null,
+                durationMs: typeof data.decodeMs === 'number' ? data.decodeMs : null,
+                attempt: !isFinal
+              }, event);
+            }
+            if (isFinal) modelHistory.push({ role: 'assistant', content: data.content });
+          } else if (event.type === 'tool/call' || event.type === 'tool/result') {
+            var toolIsCall = event.type === 'tool/call';
+            var toolName = String(data.name || data.toolName || data.tool || 'tool');
+            var toolCallId = String(data.callId || data.toolCallId || data.id || ('event-' + event.seq));
+            var toolKey = turn.turn + ':' + toolCallId;
+            var toolInput = data.arguments !== undefined ? data.arguments
+              : (data.args !== undefined ? data.args : (data.input !== undefined ? data.input : ''));
+            var toolInputText = typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput == null ? {} : toolInput, null, 2);
+            if (toolIsCall) {
+              pendingTools[toolKey] = addRow(turn, {
+                kind: 'tool', tag: '工具', title: '工具调用 · ' + toolName,
+                preview: trajectoryPreview(toolInputText || toolName), detail: toolInputText,
+                time: event.time, metric: '进行中', toolName: toolName, toolCallId: toolCallId,
+                toolStatus: 'pending', durationMs: null
+              }, event);
+            } else {
+              var toolOutput = data.content !== undefined ? data.content
+                : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : ''));
+              var toolOutputText = typeof toolOutput === 'string' ? toolOutput : JSON.stringify(toolOutput == null ? '' : toolOutput, null, 2);
+              var toolRow = pendingTools[toolKey];
+              var toolEndTime = typeof data.time === 'number' ? data.time : event.time;
+              if (!toolRow) {
+                toolRow = addRow(turn, {
+                  kind: 'tool', tag: '工具', title: '工具结果 · ' + toolName,
+                  preview: '', detail: '', time: event.time, metric: '', toolName: toolName, toolCallId: toolCallId
+                }, event);
+              }
+              toolRow.resultText = toolOutputText;
+              toolRow.toolStatus = data.error || data.isError ? 'error' : 'done';
+              toolRow.status = toolRow.toolStatus;
+              toolRow.resultEventTime = toolEndTime;
+              toolRow.resultEventSeq = event.seq;
+              toolRow.resultEventData = data;
+              toolRow.preview = trajectoryPreview(toolOutputText || data.error || toolRow.title);
+              toolRow.detail = (toolRow.detail ? toolRow.detail + '\n\n' : '') + (toolRow.resultText || String(data.error || ''));
+              var toolDuration = typeof data.durationMs === 'number' ? data.durationMs
+                : (typeof event.time === 'number' && typeof toolRow.eventTime === 'number' ? Math.max(0, event.time - toolRow.eventTime) : null);
+              if (toolDuration !== null) toolRow.durationMs = toolDuration;
+              toolRow.metric = toolRow.toolStatus === 'error' ? '失败' : (toolDuration !== null ? formatCompactDuration(toolDuration) : '完成');
+            }
+          } else if (event.type === 'turn/end') {
+            turn.endTime = event.time;
+            if (turn.timed) turn.durationMs = Math.max(0, event.time - turn.startTime);
+            turn.status = data.reason.kind === 'error' ? 'error' : (data.reason.kind === 'max-tokens' ? 'max-tokens' : 'completed');
+            if (data.reason.kind === 'error') {
+              turn.errorMessage = data.reason.error.message;
+              addRow(turn, {
+                kind: 'error', tag: '错误', title: '本轮错误', preview: trajectoryPreview(data.reason.error.message),
+                detail: data.reason.error.message + (data.reason.error.code ? '\n' + data.reason.error.code : ''),
+                time: event.time, metric: '', errorCode: data.reason.error.code || ''
+              }, event);
+            }
+            active = null;
+          }
+        });
+        turns.forEach(function (turn) {
+          if (!getAiModel(turn.model)) turn.model = DEFAULT_AI_MODEL;
+          if (!getAiEffort(turn.reasoningEffort)) turn.reasoningEffort = DEFAULT_AI_REASONING_EFFORT;
+        });
+        turns.statusLabel = statusLabel;
+        return turns;
+      }
+
+      function trajectoryRowMatches(row, query) {
+        if (!query) return true;
+        return [row.tag, row.title, row.preview, row.detail, row.metric, row.detailMeta || ''].join(' ').toLowerCase().indexOf(query) >= 0;
+      }
+
+      function updateTrajectoryCollapseButton() {
+        if (!trajectoryView) return;
+        var button = trajectoryView.querySelector('#trajectoryToggleAllTurns');
+        if (!button) return;
+        var labels = Array.prototype.slice.call(trajectoryView.querySelectorAll('.trajectory-turn-label'));
+        var allCollapsed = labels.length > 0 && labels.every(function (label) { return label.getAttribute('aria-expanded') === 'false'; });
+        button.setAttribute('aria-label', allCollapsed ? '展开所有轮次' : '收起所有轮次');
+        button.setAttribute('title', allCollapsed ? '展开所有轮次' : '收起所有轮次');
+        button.setAttribute('aria-pressed', allCollapsed ? 'true' : 'false');
+        var glyph = button.querySelector('.trajectory-collapse-glyph');
+        if (glyph) glyph.textContent = allCollapsed ? '⊞' : '⊟';
+      }
+
+      function setTrajectoryTurnCollapsed(turnNumber, collapsed) {
+        trajectoryCollapsedTurns[turnNumber] = !!collapsed;
+      }
+
+      var TRAJECTORY_INSPECTOR_TABS = [
+        { id: 'overview', name: '概览' }, { id: 'content', name: '内容' },
+        { id: 'usage', name: '用量' }, { id: 'raw', name: '原始' }
+      ];
+
+      function formatTrajectoryDateTime(timestamp) {
+        var date = new Date(timestamp);
+        if (isNaN(date.getTime())) return '—';
+        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0')
+          + ' ' + formatTrajectoryClock(timestamp);
+      }
+
+      function formatTrajectoryDuration(ms) {
+        if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return '—';
+        if (ms < 1000) return Math.max(1, Math.round(ms)) + ' ms';
+        return formatCompactDuration(ms);
+      }
+
+      function findTrajectoryRowButton(rowId) {
+        if (!trajectoryView) return null;
+        var buttons = trajectoryView.querySelectorAll('.trajectory-row');
+        for (var i = 0; i < buttons.length; i++) {
+          if (buttons[i].getAttribute('data-trajectory-row-id') === rowId) return buttons[i];
+        }
+        return null;
+      }
+
+      function toggleTrajectoryRow(rowId) {
+        var conversation = getActiveConversation();
+        if (!conversation || !rowId) return;
+        trajectorySelectedRowId = trajectorySelectedRowId === rowId ? null : rowId;
+        trajectoryInspectorTab = 'overview';
+        renderTrajectoryView(conversation);
+      }
+
+      function setTrajectoryInspectorTab(tab) {
+        var valid = false;
+        TRAJECTORY_INSPECTOR_TABS.forEach(function (item) { if (item.id === tab) valid = true; });
+        if (!valid) return;
+        var conversation = getActiveConversation();
+        if (!conversation) return;
+        trajectoryInspectorTab = tab;
+        renderTrajectoryView(conversation);
+      }
+
+      function closeTrajectoryInspector(restoreFocus) {
+        var previousId = trajectorySelectedRowId;
+        if (!previousId) return;
+        var conversation = getActiveConversation();
+        trajectorySelectedRowId = null;
+        trajectoryInspectorTab = 'overview';
+        if (!conversation) return;
+        renderTrajectoryView(conversation);
+        if (restoreFocus !== false) {
+          var target = findTrajectoryRowButton(previousId);
+          if (target) target.focus({ preventScroll: true });
+        }
+      }
+
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !trajectorySelectedRowId || !trajectoryView || trajectoryView.hidden || activeSessionView !== 'trajectory') return;
+        event.preventDefault();
+        closeTrajectoryInspector(true);
+      });
+
+      function appendTrajectoryHighlighted(parent, text, query) {
+        var raw = String(text == null ? '' : text);
+        parent.textContent = '';
+        if (!query) { parent.textContent = raw; return; }
+        var lower = raw.toLowerCase();
+        var start = 0;
+        var found = false;
+        while (start < raw.length) {
+          var hit = lower.indexOf(query, start);
+          if (hit < 0) break;
+          found = true;
+          if (hit > start) parent.appendChild(document.createTextNode(raw.slice(start, hit)));
+          var mark = document.createElement('mark');
+          mark.className = 'trajectory-hit';
+          mark.textContent = raw.slice(hit, hit + query.length);
+          parent.appendChild(mark);
+          start = hit + query.length;
+        }
+        if (!found) { parent.textContent = raw; return; }
+        if (start < raw.length) parent.appendChild(document.createTextNode(raw.slice(start)));
+      }
+
+      function trajectoryRawRecord(row) {
+        var first = { type: row.eventType, seq: row.eventSeq, time: row.eventTime, data: row.eventData || {} };
+        if (row.kind === 'tool' && row.eventType === 'tool/call' && row.resultEventSeq !== undefined) {
+          return [first, { type: 'tool/result', seq: row.resultEventSeq, time: row.resultEventTime, data: row.resultEventData || {} }];
+        }
+        return first;
+      }
+
+      function appendTrajectoryFact(facts, label, value) {
+        if (value === undefined || value === null || value === '') return;
+        var item = document.createElement('div');
+        item.className = 'trajectory-inspector-fact';
+        var term = document.createElement('dt');
+        term.textContent = label;
+        var detail = document.createElement('dd');
+        detail.textContent = String(value);
+        detail.title = String(value);
+        item.appendChild(term);
+        item.appendChild(detail);
+        facts.appendChild(item);
+      }
+
+      function renderTrajectoryInspector(conversation, allTurns, selectedRow) {
+        var inspector = document.createElement('aside');
+        inspector.className = 'trajectory-inspector';
+        inspector.id = 'trajectoryInspector';
+        inspector.setAttribute('aria-label', '轨迹记录详情');
+        if (!selectedRow) {
+          inspector.classList.add('is-empty');
+          var empty = document.createElement('div');
+          empty.className = 'trajectory-inspector-empty';
+          var emptyTitle = document.createElement('strong');
+          emptyTitle.textContent = '记录详情';
+          var emptyCopy = document.createElement('p');
+          emptyCopy.textContent = '选择左侧任一过程、步骤或泳道记录，在这里查看完整内容、实际耗时、Token 用量与持久化的原始事件。';
+          empty.appendChild(emptyTitle);
+          empty.appendChild(emptyCopy);
+          inspector.appendChild(empty);
+          return inspector;
+        }
+
+        var head = document.createElement('div');
+        head.className = 'trajectory-inspector-head';
+        var heading = document.createElement('div');
+        heading.className = 'trajectory-inspector-heading';
+        var kicker = document.createElement('div');
+        kicker.className = 'trajectory-inspector-kicker';
+        var badge = document.createElement('span');
+        badge.className = 'trajectory-tag is-' + selectedRow.kind;
+        badge.textContent = selectedRow.tag;
+        var location = document.createElement('span');
+        location.textContent = '第 ' + selectedRow.turnNumber + ' 轮 · 第 ' + selectedRow.stepNumber + ' 步';
+        kicker.appendChild(badge);
+        kicker.appendChild(location);
+        var title = document.createElement('h3');
+        title.className = 'trajectory-inspector-title';
+        title.textContent = selectedRow.title;
+        heading.appendChild(kicker);
+        heading.appendChild(title);
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.id = 'trajectoryInspectorClose';
+        close.className = 'trajectory-inspector-close';
+        close.setAttribute('aria-label', '关闭记录详情');
+        close.title = '关闭记录详情';
+        close.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>';
+        close.addEventListener('click', function () { closeTrajectoryInspector(true); });
+        head.appendChild(heading);
+        head.appendChild(close);
+        inspector.appendChild(head);
+
+        var tabs = document.createElement('div');
+        tabs.className = 'trajectory-inspector-tabs';
+        tabs.setAttribute('role', 'tablist');
+        tabs.setAttribute('aria-label', '记录详情视图');
+        var selectedTab = trajectoryInspectorTab;
+        var validTab = false;
+        TRAJECTORY_INSPECTOR_TABS.forEach(function (item) { if (item.id === selectedTab) validTab = true; });
+        if (!validTab) selectedTab = trajectoryInspectorTab = 'overview';
+        TRAJECTORY_INSPECTOR_TABS.forEach(function (item, index) {
+          var tab = document.createElement('button');
+          tab.type = 'button';
+          tab.className = 'trajectory-inspector-tab';
+          tab.id = 'trajectoryInspectorTab-' + item.id;
+          tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', item.id === selectedTab ? 'true' : 'false');
+          tab.setAttribute('aria-controls', 'trajectoryInspectorPanel');
+          tab.setAttribute('data-trajectory-inspector-tab', item.id);
+          tab.setAttribute('data-trajectory-focus-restore', 'inspector-tab:' + item.id);
+          tab.tabIndex = item.id === selectedTab ? 0 : -1;
+          tab.textContent = item.name;
+          tab.addEventListener('click', function () { setTrajectoryInspectorTab(item.id); });
+          tab.addEventListener('keydown', function (event) {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+            event.preventDefault();
+            var next = index;
+            if (event.key === 'ArrowLeft') next = (index - 1 + TRAJECTORY_INSPECTOR_TABS.length) % TRAJECTORY_INSPECTOR_TABS.length;
+            else if (event.key === 'ArrowRight') next = (index + 1) % TRAJECTORY_INSPECTOR_TABS.length;
+            else if (event.key === 'Home') next = 0;
+            else next = TRAJECTORY_INSPECTOR_TABS.length - 1;
+            setTrajectoryInspectorTab(TRAJECTORY_INSPECTOR_TABS[next].id);
+          });
+          tabs.appendChild(tab);
+        });
+        inspector.appendChild(tabs);
+
+        var panel = document.createElement('div');
+        panel.className = 'trajectory-inspector-panel';
+        panel.id = 'trajectoryInspectorPanel';
+        panel.setAttribute('role', 'tabpanel');
+        panel.setAttribute('aria-labelledby', 'trajectoryInspectorTab-' + selectedTab);
+
+        function appendSectionLabel(text) {
+          var label = document.createElement('p');
+          label.className = 'trajectory-inspector-section-label';
+          label.textContent = text;
+          panel.appendChild(label);
+        }
+        function appendMarkdown(isReasoning) {
+          var body = document.createElement('div');
+          body.className = 'trajectory-inspector-markdown assistant-body' + (isReasoning ? ' is-reasoning' : '');
+          body.innerHTML = assistantMarkdown.renderMarkdown(selectedRow.detail || '');
+          panel.appendChild(body);
+        }
+        function appendPre(text, extraClass) {
+          var pre = document.createElement('pre');
+          pre.className = 'trajectory-inspector-pre' + (extraClass ? ' ' + extraClass : '');
+          pre.textContent = text;
+          panel.appendChild(pre);
+        }
+
+        if (selectedTab === 'overview') {
+          var facts = document.createElement('dl');
+          facts.className = 'trajectory-inspector-facts';
+          appendTrajectoryFact(facts, '轮次', '第 ' + selectedRow.turnNumber + ' 轮');
+          appendTrajectoryFact(facts, '步骤', '#' + selectedRow.stepNumber);
+          if (selectedRow.kind === 'context') appendTrajectoryFact(facts, '历史消息', selectedRow.eventData.count + ' 条');
+          if (selectedRow.kind === 'tool') {
+            appendTrajectoryFact(facts, '工具', selectedRow.toolName);
+            appendTrajectoryFact(facts, '调用 ID', selectedRow.toolCallId);
+            appendTrajectoryFact(facts, '工具状态', selectedRow.toolStatus === 'pending' ? '进行中' : (selectedRow.toolStatus === 'error' ? '失败' : '已完成'));
+          }
+          if (selectedRow.errorCode) appendTrajectoryFact(facts, '错误代码', selectedRow.errorCode);
+          if (typeof selectedRow.durationMs === 'number') {
+            var durationLabel = selectedRow.kind === 'reasoning' ? '思考耗时' : (selectedRow.kind === 'output' ? '生成耗时' : (selectedRow.kind === 'tool' ? '工具耗时' : '耗时'));
+            appendTrajectoryFact(facts, durationLabel, formatTrajectoryDuration(selectedRow.durationMs));
+          }
+          if (selectedRow.kind === 'error') {
+            var errorTurn = allTurns[selectedRow.turnNumber - 1];
+            if (errorTurn && typeof errorTurn.durationMs === 'number') appendTrajectoryFact(facts, '本轮用时', formatTrajectoryDuration(errorTurn.durationMs));
+          }
+          if (selectedRow.usage) {
+            var overviewUsage = selectedRow.usage;
+            if (typeof overviewUsage.inputTokens === 'number') appendTrajectoryFact(facts, '输入', formatExactTokens(overviewUsage.inputTokens) + ' tok');
+            if (typeof overviewUsage.outputTokens === 'number') appendTrajectoryFact(facts, '输出', formatExactTokens(overviewUsage.outputTokens) + ' tok');
+            if (typeof overviewUsage.reasoningTokens === 'number' && overviewUsage.reasoningTokens > 0) appendTrajectoryFact(facts, '其中推理', formatExactTokens(overviewUsage.reasoningTokens) + ' tok');
+          }
+          if (selectedRow.eventType) appendTrajectoryFact(facts, '事件序号', '#' + selectedRow.eventSeq);
+          appendTrajectoryFact(facts, '记录时间', selectedRow.eventTime !== undefined ? formatTrajectoryDateTime(selectedRow.eventTime) : (selectedRow.time !== null ? formatTrajectoryDateTime(selectedRow.time) : '未知'));
+          inspector.appendChild(panel);
+          if (facts.childNodes.length) panel.appendChild(facts);
+          appendSectionLabel(selectedRow.kind === 'reasoning' || selectedRow.kind === 'output' ? '内容预览 · 渲染显示' : '内容预览');
+          if (selectedRow.kind === 'reasoning' || selectedRow.kind === 'output') appendMarkdown(selectedRow.kind === 'reasoning');
+          else appendPre(selectedRow.detail || '（无内容）');
+        } else if (selectedTab === 'content') {
+          appendSectionLabel(selectedRow.kind === 'reasoning' || selectedRow.kind === 'output' ? '完整内容 · 渲染显示' : '完整原文');
+          if (selectedRow.kind === 'reasoning' || selectedRow.kind === 'output') appendMarkdown(selectedRow.kind === 'reasoning');
+          else {
+            var exactText = selectedRow.detail || '（无内容）';
+            if (selectedRow.kind === 'tool' && selectedRow.toolStatus === 'pending') exactText += '\n\n工具尚未返回结果。';
+            appendPre(exactText);
+          }
+          if (selectedRow.detailMeta) {
+            var metaNote = document.createElement('p');
+            metaNote.className = 'trajectory-inspector-note';
+            metaNote.textContent = selectedRow.detailMeta;
+            panel.appendChild(metaNote);
+          }
+          inspector.appendChild(panel);
+        } else if (selectedTab === 'usage') {
+          if (!selectedRow.usage) {
+            var noUsage = document.createElement('p');
+            noUsage.className = 'trajectory-inspector-note';
+            noUsage.textContent = '此过程没有模型用量记录。Token 只计入服务端实际返回 usage 的成功模型输出。';
+            panel.appendChild(noUsage);
+          } else {
+            var usageFacts = document.createElement('dl');
+            usageFacts.className = 'trajectory-inspector-facts';
+            var detailUsage = selectedRow.usage;
+            if (typeof detailUsage.inputTokens === 'number') {
+              appendTrajectoryFact(usageFacts, '输入总量', formatExactTokens(detailUsage.inputTokens) + ' tok');
+              var cachedRead = typeof detailUsage.cacheReadTokens === 'number' ? detailUsage.cacheReadTokens : 0;
+              var cachedWrite = typeof detailUsage.cacheWriteTokens === 'number' ? detailUsage.cacheWriteTokens : 0;
+              appendTrajectoryFact(usageFacts, '未缓存输入', formatExactTokens(Math.max(0, detailUsage.inputTokens - cachedRead - cachedWrite)) + ' tok');
+            }
+            if (typeof detailUsage.cacheReadTokens === 'number') appendTrajectoryFact(usageFacts, '缓存读取', formatExactTokens(detailUsage.cacheReadTokens) + ' tok');
+            if (typeof detailUsage.cacheWriteTokens === 'number' && detailUsage.cacheWriteTokens > 0) appendTrajectoryFact(usageFacts, '缓存写入', formatExactTokens(detailUsage.cacheWriteTokens) + ' tok');
+            if (typeof detailUsage.outputTokens === 'number') {
+              appendTrajectoryFact(usageFacts, '输出总量', formatExactTokens(detailUsage.outputTokens) + ' tok');
+              if (typeof detailUsage.reasoningTokens === 'number') {
+                appendTrajectoryFact(usageFacts, '其中推理', formatExactTokens(detailUsage.reasoningTokens) + ' tok');
+                appendTrajectoryFact(usageFacts, '非推理输出', formatExactTokens(Math.max(0, detailUsage.outputTokens - detailUsage.reasoningTokens)) + ' tok');
+              }
+            }
+            if (typeof selectedRow.durationMs === 'number' && selectedRow.kind === 'output' && selectedRow.durationMs > 0 && typeof detailUsage.outputTokens === 'number') {
+              appendTrajectoryFact(usageFacts, '输出速度', formatTokensPerSecond(detailUsage.outputTokens / (selectedRow.durationMs / 1000)) + ' tok/s');
+            }
+            panel.appendChild(usageFacts);
+          }
+          inspector.appendChild(panel);
+        } else {
+          appendSectionLabel('持久化原始事件 · JSON');
+          var raw = trajectoryRawRecord(selectedRow);
+          appendPre(JSON.stringify(raw, null, 2), 'trajectory-inspector-json');
+          inspector.appendChild(panel);
+        }
+        inspector.classList.add('has-selection');
+        return inspector;
+      }
+
+      // Actual-time timeline spans. Event timestamps are completion times, so subtract the
+      // recorded decode/reasoning durations to recover when each generation phase started.
+      function trajectoryActualSpan(row, turn) {
+        var eventTime = typeof row.eventTime === 'number' && Number.isFinite(row.eventTime)
+          ? row.eventTime
+          : turn.startTime;
+        var start = eventTime;
+        var end = eventTime;
+        if (row.kind === 'reasoning') {
+          var reasoningMs = typeof row.durationMs === 'number' && row.durationMs > 0 ? row.durationMs : 0;
+          var reasoningDecodeMs = null;
+          for (var i = 0; i < turn.rows.length; i++) {
+            var candidate = turn.rows[i];
+            if (candidate.kind === 'output' && candidate.eventSeq === row.eventSeq && typeof candidate.durationMs === 'number') {
+              reasoningDecodeMs = Math.max(0, candidate.durationMs);
+              break;
+            }
+          }
+          if (reasoningDecodeMs !== null) {
+            start = eventTime - reasoningDecodeMs;
+            end = Math.min(eventTime, start + reasoningMs);
+          } else if (reasoningMs > 0) {
+            start = eventTime - reasoningMs;
+          }
+        } else if (row.kind === 'output') {
+          var decodeMs = typeof row.durationMs === 'number' && row.durationMs > 0 ? row.durationMs : 0;
+          var reasoningMsForOutput = row.eventData && typeof row.eventData.reasoningMs === 'number'
+            ? Math.max(0, row.eventData.reasoningMs)
+            : 0;
+          start = eventTime - decodeMs + Math.min(reasoningMsForOutput, decodeMs);
+          end = eventTime;
+        } else if (row.kind === 'tool') {
+          var toolEnd = typeof row.resultEventTime === 'number' ? row.resultEventTime
+            : (typeof row.durationMs === 'number' ? eventTime + row.durationMs : eventTime);
+          end = Math.max(eventTime, toolEnd);
+        }
+        start = Math.max(turn.startTime, Math.min(turn.endTime === null ? eventTime : turn.endTime, start));
+        end = Math.max(start, Math.min(turn.endTime === null ? eventTime : turn.endTime, end));
+        return { start: start, end: end };
+      }
+
+      function renderTrajectoryView(conversation) {
+        if (!trajectoryView || !conversation) return;
+        var activeElement = document.activeElement;
+        var activeInput = activeElement && activeElement.id === 'trajectorySearchInput';
+        var searchPosition = activeInput ? activeElement.selectionStart : null;
+        var restoreToken = activeElement && activeElement.getAttribute ? activeElement.getAttribute('data-trajectory-focus-restore') : null;
+        var query = trajectorySearch.trim().toLowerCase();
+        var allTurns = buildTrajectoryTurns(conversation);
+        var visible = [];
+        var selectedRow = null;
+        allTurns.forEach(function (turn) {
+          var rows = turn.rows.filter(function (row) {
+            return trajectoryRowMatches(row, query);
+          });
+          if (query && rows.length === 0) return;
+          rows.forEach(function (row) { if (row.id === trajectorySelectedRowId) selectedRow = row; });
+          visible.push({ turn: turn, rows: rows });
+        });
+        if (trajectorySelectedRowId && !selectedRow) {
+          trajectorySelectedRowId = null;
+          trajectoryInspectorTab = 'overview';
+        }
+        var visibleStepCount = 0;
+        visible.forEach(function (entry) {
+          entry.rows.forEach(function (row) { if (row.stepNumber !== null) visibleStepCount += 1; });
+        });
+        trajectoryView.textContent = '';
+
+        function restoreFocus() {
+          if (activeInput) {
+            var restoredInput = trajectoryView.querySelector('#trajectorySearchInput');
+            if (restoredInput) {
+              restoredInput.focus({ preventScroll: true });
+              var caret = typeof searchPosition === 'number' ? searchPosition : restoredInput.value.length;
+              try { restoredInput.setSelectionRange(caret, caret); } catch (error) {}
+            }
+            return;
+          }
+          if (!restoreToken) return;
+          var target = null;
+          var candidates = trajectoryView.querySelectorAll('[data-trajectory-focus-restore]');
+          for (var i = 0; i < candidates.length; i++) {
+            if (candidates[i].getAttribute('data-trajectory-focus-restore') === restoreToken) { target = candidates[i]; break; }
+          }
+          if (target) target.focus({ preventScroll: true });
+        }
+
+        var toolbar = document.createElement('div');
+        toolbar.className = 'trajectory-toolbar';
+        toolbar.setAttribute('role', 'toolbar');
+        toolbar.setAttribute('aria-label', '轨迹工具栏');
+        var actions = document.createElement('div');
+        actions.className = 'trajectory-toolbar-actions';
+        var collapseButton = document.createElement('button');
+        collapseButton.type = 'button';
+        collapseButton.id = 'trajectoryToggleAllTurns';
+        collapseButton.className = 'trajectory-toolbar-button';
+        collapseButton.setAttribute('aria-label', '收起所有轮次');
+        collapseButton.setAttribute('aria-pressed', 'false');
+        collapseButton.title = '收起所有轮次';
+        collapseButton.setAttribute('data-trajectory-focus-restore', 'collapse-all');
+        collapseButton.innerHTML = '<span class="trajectory-collapse-glyph" aria-hidden="true">⊟</span><span>轮次</span>';
+        collapseButton.addEventListener('click', function () {
+          var turnLabels = Array.prototype.slice.call(trajectoryView.querySelectorAll('.trajectory-turn-label'));
+          var allCollapsed = turnLabels.length > 0 && turnLabels.every(function (label) {
+            return label.getAttribute('aria-expanded') === 'false';
+          });
+          var collapse = !allCollapsed;
+          visible.forEach(function (entry) {
+            setTrajectoryTurnCollapsed(entry.turn.turn, collapse);
+          });
+          renderTrajectoryView(conversation);
+        });
+        actions.appendChild(collapseButton);
+        var durationMode = document.createElement('button');
+        durationMode.type = 'button';
+        durationMode.id = 'trajectoryDurationMode';
+        durationMode.className = 'trajectory-toolbar-button';
+        durationMode.setAttribute('data-trajectory-focus-restore', 'duration-mode');
+        var actualTime = aiPreferences.trajectoryUseActualTime === true;
+        durationMode.setAttribute('aria-pressed', actualTime ? 'true' : 'false');
+        durationMode.setAttribute('aria-label', actualTime ? '时间线按实际时间显示' : '时间线按等宽操作显示');
+        durationMode.title = actualTime ? '实际时间：按记录到的起止时刻与耗时比例显示；点击切换为等宽操作' : '等宽操作：每个过程等宽；点击切换为实际时间';
+        durationMode.innerHTML = '<span aria-hidden="true">↔</span><span>实际时间</span>';
+        durationMode.addEventListener('click', function () {
+          aiPreferences.trajectoryUseActualTime = !(aiPreferences.trajectoryUseActualTime === true);
+          saveAiPreferences();
+          renderTrajectoryView(getActiveConversation());
+        });
+        actions.appendChild(durationMode);
+        var countText = document.createElement('span');
+        countText.className = 'trajectory-toolbar-count';
+        countText.textContent = visible.length + ' 轮 · ' + visibleStepCount + ' 步';
+        actions.appendChild(countText);
+        var searchWrap = document.createElement('div');
+        searchWrap.className = 'trajectory-search';
+        searchWrap.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>';
+        var searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.id = 'trajectorySearchInput';
+        searchInput.className = 'trajectory-search-input';
+        searchInput.setAttribute('aria-label', '搜索轨迹');
+        searchInput.placeholder = '搜索';
+        searchInput.autocomplete = 'off';
+        searchInput.spellcheck = false;
+        searchInput.value = trajectorySearch;
+        searchInput.addEventListener('input', function () {
+          trajectorySearch = searchInput.value;
+          renderTrajectoryView(conversation);
+        });
+        searchInput.addEventListener('keydown', function (event) {
+          if (event.key !== 'Escape' || !trajectorySearch) return;
+          event.preventDefault();
+          event.stopPropagation();
+          trajectorySearch = '';
+          renderTrajectoryView(conversation);
+        });
+        searchWrap.appendChild(searchInput);
+        toolbar.appendChild(actions);
+        toolbar.appendChild(searchWrap);
+        trajectoryView.appendChild(toolbar);
+
+        if (allTurns.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'trajectory-empty';
+          empty.textContent = '暂无轨迹记录';
+          trajectoryView.appendChild(empty);
+          restoreFocus();
+          return;
+        }
+
+        if (visible.length === 0) {
+          var noResult = document.createElement('div');
+          noResult.className = 'trajectory-empty';
+          noResult.textContent = '没有匹配的轨迹记录';
+          trajectoryView.appendChild(noResult);
+          restoreFocus();
+          return;
+        }
+
+
+        var timeline = document.createElement('section');
+        timeline.className = 'trajectory-timeline';
+        timeline.setAttribute('data-trajectory-timeline-mode', actualTime ? 'actual' : 'equal');
+        timeline.setAttribute('aria-label', '轨迹时间线：输入、模型、工具三条泳道');
+        var plot = document.createElement('div');
+        plot.className = 'trajectory-timeline-plot';
+        var laneLabels = document.createElement('div');
+        laneLabels.className = 'trajectory-timeline-labels';
+        laneLabels.setAttribute('aria-hidden', 'true');
+        ['输入', '模型', '工具'].forEach(function (text) {
+          var laneLabel = document.createElement('span');
+          laneLabel.textContent = text;
+          laneLabels.appendChild(laneLabel);
+        });
+        var timelineTrack = document.createElement('div');
+        timelineTrack.className = 'trajectory-timeline-track';
+        timelineTrack.setAttribute('role', 'group');
+        timelineTrack.setAttribute('aria-label', '时间线概览');
+        var timelineItems = [];
+        visible.forEach(function (entry) {
+          entry.rows.forEach(function (row) { timelineItems.push({ row: row, turn: entry.turn }); });
+        });
+        var timelineTotal = Math.max(1, timelineItems.length);
+        var rangeStart = Infinity;
+        var rangeEnd = -Infinity;
+        visible.forEach(function (entry) {
+          var rangeTurn = entry.turn;
+          if (typeof rangeTurn.startTime === 'number') rangeStart = Math.min(rangeStart, rangeTurn.startTime);
+          if (typeof rangeTurn.endTime === 'number') rangeEnd = Math.max(rangeEnd, rangeTurn.endTime);
+          entry.rows.forEach(function (rangeRow) {
+            if (typeof rangeRow.eventTime === 'number' && Number.isFinite(rangeRow.eventTime)) {
+              rangeStart = Math.min(rangeStart, rangeRow.eventTime);
+              rangeEnd = Math.max(rangeEnd, rangeRow.eventTime);
+            }
+          });
+        });
+        if (!isFinite(rangeStart)) rangeStart = Date.now();
+        if (!isFinite(rangeEnd) || rangeEnd < rangeStart) rangeEnd = rangeStart + 1;
+        var rangeSpan = Math.max(1, rangeEnd - rangeStart);
+        // Attach before placing spans so actual-time bars can use measured pixel widths
+        // (minimum hit width and end-of-track clamping cannot be expressed reliably in % alone).
+        plot.appendChild(laneLabels);
+        plot.appendChild(timelineTrack);
+        timeline.appendChild(plot);
+        trajectoryView.appendChild(timeline);
+        var timelineTrackWidth = Math.max(1, timelineTrack.clientWidth || 1);
+        var boundarySeen = Object.create(null);
+        var actualLaneLastPct = Object.create(null);
+        var actualLaneStack = Object.create(null);
+        timelineItems.forEach(function (item, index) {
+          var row = item.row;
+          var timelineTurn = item.turn;
+          var laneId = row.kind === 'tool' ? 'tool' : ((row.kind === 'reasoning' || row.kind === 'output' || row.kind === 'error' || row.kind === 'model') ? 'model' : 'input');
+          var laneIndex = laneId === 'tool' ? 2 : (laneId === 'model' ? 1 : 0);
+          var leftPct;
+          var widthPct;
+          var spanStart = null;
+          var spanEnd = null;
+          if (actualTime) {
+            var actualSpan = trajectoryActualSpan(row, timelineTurn);
+            spanStart = Math.max(rangeStart, Math.min(rangeEnd, actualSpan.start));
+            spanEnd = Math.max(spanStart, Math.min(rangeEnd, actualSpan.end));
+            leftPct = Math.max(0, Math.min(100, (spanStart - rangeStart) / rangeSpan * 100));
+          } else {
+            var equalSlot = 100 / timelineTotal;
+            leftPct = index * equalSlot + equalSlot * 0.06;
+            widthPct = equalSlot * 0.88;
+          }
+          if (!boundarySeen[timelineTurn.turn]) {
+            boundarySeen[timelineTurn.turn] = true;
+            var boundary = document.createElement('span');
+            boundary.className = 'trajectory-timeline-boundary';
+            boundary.setAttribute('aria-hidden', 'true');
+            boundary.setAttribute('data-trajectory-timeline-turn', String(timelineTurn.turn));
+            var boundaryLeft = actualTime
+              ? Math.max(0, Math.min(100, ((timelineTurn.startTime || rangeStart) - rangeStart) / rangeSpan * 100))
+              : index / timelineTotal * 100;
+            boundary.style.left = boundaryLeft + '%';
+            timelineTrack.appendChild(boundary);
+          }
+          var cell = document.createElement('button');
+          cell.type = 'button';
+          cell.className = 'trajectory-timeline-cell is-' + row.kind + (row.kind === 'error' || row.toolStatus === 'error' ? ' is-error' : '');
+          var timelineStack = 0;
+          if (actualTime) {
+            var previousLeftPct = actualLaneLastPct[laneId];
+            if (typeof previousLeftPct === 'number' && Math.abs(previousLeftPct - leftPct) < 1.25) timelineStack = (actualLaneStack[laneId] || 0) + 1;
+            actualLaneStack[laneId] = timelineStack;
+            actualLaneLastPct[laneId] = leftPct;
+            var rawLeftPx = (spanStart - rangeStart) / rangeSpan * timelineTrackWidth;
+            var rawWidthPx = Math.max(0, (spanEnd - spanStart)) / rangeSpan * timelineTrackWidth;
+            var barGap = Math.min(rawWidthPx * 0.08, 1);
+            var minBarWidth = row.kind === 'error' || row.toolStatus === 'error' ? 10 : 2;
+            var actualWidthPx = Math.min(timelineTrackWidth, Math.max(minBarWidth, rawWidthPx - barGap * 2));
+            var stackOffset = timelineStack * 10;
+            var clampedLeftPx = Math.max(0, Math.min(timelineTrackWidth - actualWidthPx, rawLeftPx + barGap + stackOffset));
+            cell.style.left = clampedLeftPx.toFixed(2) + 'px';
+            cell.style.width = actualWidthPx.toFixed(2) + 'px';
+            cell.setAttribute('data-trajectory-timeline-start', String(spanStart));
+            cell.setAttribute('data-trajectory-timeline-end', String(spanEnd));
+          } else {
+            cell.style.left = leftPct + '%';
+            cell.style.width = widthPct + '%';
+          }
+          cell.setAttribute('data-trajectory-timeline-stack', String(timelineStack));
+          cell.style.top = (7 + laneIndex * 14) + 'px';
+          cell.setAttribute('data-trajectory-timeline-row-id', row.id);
+          cell.setAttribute('data-trajectory-timeline-lane', laneId);
+          cell.setAttribute('data-trajectory-timeline-kind', row.kind);
+          cell.setAttribute('data-trajectory-focus-restore', 'timeline:' + row.id);
+          cell.setAttribute('aria-pressed', trajectorySelectedRowId === row.id ? 'true' : 'false');
+          cell.setAttribute('aria-controls', 'trajectoryInspector');
+          var tooltip = '第 ' + row.stepNumber + ' 步 · ' + row.title;
+          if (row.metric) tooltip += '\n' + row.metric;
+          if (typeof row.durationMs === 'number') tooltip += '\n耗时 ' + formatTrajectoryDuration(row.durationMs);
+          if (actualTime && row.stepNumber !== null) tooltip += '\n实际时间：块宽按记录耗时，等宽保留可见下限；同刻记录已错开';
+          cell.title = tooltip;
+          cell.setAttribute('aria-label', '第 ' + row.stepNumber + ' 步，' + row.title + '，' + row.tag + (row.metric ? '，' + row.metric : '') + '；点击查看记录');
+          cell.addEventListener('click', function () {
+            if (trajectoryCollapsedTurns[timelineTurn.turn]) trajectoryCollapsedTurns[timelineTurn.turn] = false;
+            toggleTrajectoryRow(row.id);
+            var target = findTrajectoryRowButton(row.id);
+            if (target) {
+              var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+              target.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+            }
+          });
+          timelineTrack.appendChild(cell);
+        });
+        var stage = document.createElement('div');
+        stage.className = 'trajectory-stage';
+        var ledger = document.createElement('div');
+        ledger.className = 'trajectory-ledger trajectory-table-shell';
+        var table = document.createElement('table');
+        table.className = 'trajectory-table';
+        table.setAttribute('aria-label', '轨迹事件表');
+        visible.forEach(function (entry) {
+          var turn = entry.turn;
+          var collapsed = !!trajectoryCollapsedTurns[turn.turn];
+          var group = document.createElement('tbody');
+          group.className = 'trajectory-turn' + (collapsed ? ' is-collapsed' : '') + (turn.status === 'error' ? ' is-error-turn' : '');
+          group.setAttribute('data-trajectory-turn', String(turn.turn));
+          var model = getAiModel(turn.model) || getAiModel(DEFAULT_AI_MODEL);
+          var effort = getAiEffort(turn.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
+          var summaryParts = [allTurns.statusLabel(turn.status)];
+          if (typeof turn.durationMs === 'number') summaryParts.push('用时 ' + formatCompactDuration(turn.durationMs));
+          summaryParts.push(turn.rows.length + ' 步');
+          summaryParts.push(model.name + ' · ' + effort.name);
+          var turnUsage = null;
+          turn.rows.forEach(function (row) { if (row.kind === 'output' && !row.attempt && row.usage) turnUsage = row.usage; });
+          if (turnUsage && usageTotalTokens(turnUsage) > 0) summaryParts.push(formatCompactTokens(usageTotalTokens(turnUsage)) + ' tok');
+          var turnLabelText = '第 ' + turn.turn + ' 轮';
+          var turnLabelTitle = turnLabelText + ' · ' + summaryParts.join(' · ');
+
+          function appendTurnLabel(cell, expanded) {
+            var label = document.createElement('button');
+            label.type = 'button';
+            label.className = 'trajectory-turn-label';
+            label.textContent = turnLabelText;
+            label.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            label.setAttribute('aria-label', (expanded ? '收起' : '展开') + turnLabelText + '轨迹');
+            label.title = turnLabelTitle + '；点击' + (expanded ? '收起' : '展开') + '本轮';
+            label.setAttribute('data-trajectory-focus-restore', 'turn-toggle:' + turn.turn);
+            label.addEventListener('click', function (event) {
+              event.stopPropagation();
+              setTrajectoryTurnCollapsed(turn.turn, expanded);
+              renderTrajectoryView(conversation);
+            });
+            cell.appendChild(label);
+          }
+
+          if (collapsed || !entry.rows.length) {
+            var summaryRow = document.createElement('tr');
+            summaryRow.className = 'trajectory-summary-row' + (turn.status === 'error' ? ' is-error-summary' : '');
+            var summaryEvent = document.createElement('td');
+            summaryEvent.className = 'trajectory-event-cell';
+            appendTurnLabel(summaryEvent, false);
+            var summaryContent = document.createElement('td');
+            summaryContent.className = 'trajectory-content-cell';
+            var summaryText = document.createElement('span');
+            summaryText.className = 'trajectory-summary-text';
+            summaryText.textContent = (entry.rows.length ? '… ' : '') + summaryParts.join(' · ');
+            summaryText.title = turnLabelTitle;
+            summaryContent.appendChild(summaryText);
+            summaryRow.appendChild(summaryEvent);
+            summaryRow.appendChild(summaryContent);
+            group.appendChild(summaryRow);
+            table.appendChild(group);
+            return;
+          }
+
+          entry.rows.forEach(function (row, rowIndex) {
+            var selected = trajectorySelectedRowId === row.id;
+            var rowEl = document.createElement('tr');
+            rowEl.className = 'trajectory-row is-' + row.kind + (rowIndex === 0 ? ' is-turn-start' : '') + (rowIndex === entry.rows.length - 1 ? ' is-turn-end' : '');
+            rowEl.tabIndex = 0;
+            rowEl.setAttribute('data-trajectory-row-id', row.id);
+            rowEl.setAttribute('data-trajectory-focus-restore', 'row:' + row.id);
+            rowEl.setAttribute('data-metric', row.metric || '');
+            rowEl.setAttribute('aria-selected', selected ? 'true' : 'false');
+            rowEl.setAttribute('aria-controls', 'trajectoryInspector');
+            rowEl.setAttribute('aria-label', '第 ' + turn.turn + ' 轮，' + row.title + '，' + (row.preview || '（无内容）'));
+            var rowTooltip = row.title + (row.metric ? ' · ' + row.metric : '');
+            if (row.time !== null) rowTooltip += ' · ' + formatTrajectoryClock(row.time);
+            rowEl.title = rowTooltip;
+
+            var eventCell = document.createElement('td');
+            eventCell.className = 'trajectory-event-cell';
+            if (rowIndex === 0) appendTurnLabel(eventCell, true);
+            var kindSlot = document.createElement('span');
+            kindSlot.className = 'trajectory-kind-slot';
+            var step = document.createElement('span');
+            step.className = 'trajectory-row-step';
+            step.textContent = row.stepNumber === null ? '·' : String(row.stepNumber);
+            var tag = document.createElement('span');
+            tag.className = 'trajectory-tag is-' + row.kind;
+            var tagLabel = document.createElement('span');
+            tagLabel.className = 'trajectory-kind-label';
+            tagLabel.textContent = row.tag;
+            tag.appendChild(tagLabel);
+            kindSlot.appendChild(step);
+            kindSlot.appendChild(tag);
+            eventCell.appendChild(kindSlot);
+
+            var contentCell = document.createElement('td');
+            contentCell.className = 'trajectory-content-cell';
+            var preview = document.createElement('span');
+            preview.className = 'trajectory-row-text';
+            appendTrajectoryHighlighted(preview, row.preview, query);
+            contentCell.appendChild(preview);
+
+            rowEl.appendChild(eventCell);
+            rowEl.appendChild(contentCell);
+            rowEl.addEventListener('click', function () { toggleTrajectoryRow(row.id); });
+            rowEl.addEventListener('keydown', function (event) {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              event.preventDefault();
+              toggleTrajectoryRow(row.id);
+            });
+            group.appendChild(rowEl);
+          });
+          table.appendChild(group);
+        });
+        ledger.appendChild(table);
+        stage.appendChild(ledger);
+        if (selectedRow) {
+          stage.classList.add('has-inspector');
+          stage.appendChild(renderTrajectoryInspector(conversation, allTurns, selectedRow));
+        }
+        trajectoryView.appendChild(stage);
+        updateTrajectoryCollapseButton();
+        restoreFocus();
+      }
+
+      function syncSessionTabsState() {
+        var hasConversation = !!getActiveConversation();
+        sessionTabs.forEach(function (tab) {
+          var view = tab.getAttribute('data-view-tab');
+          var selected = view === activeSessionView && hasConversation;
+          tab.classList.toggle('active', selected);
+          tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+          tab.tabIndex = selected ? 0 : -1;
+          tab.disabled = view === 'trajectory' && !hasConversation;
+        });
+      }
+
+      function applyConversationView() {
+        var conversation = getActiveConversation();
+        if (!conversation) activeSessionView = 'chat';
+        var trajectory = !!conversation && activeSessionView === 'trajectory';
+        main.setAttribute('data-conversation-view', trajectory ? 'trajectory' : 'chat');
+        if (trajectoryView) trajectoryView.hidden = !trajectory;
+        syncSessionTabsState();
+        if (trajectory) renderTrajectoryView(conversation);
+      }
+
+      function setConversationView(view) {
+        if (view !== 'chat' && view !== 'trajectory') return;
+        if (view === 'trajectory' && !getActiveConversation()) return;
+        if (view === activeSessionView) {
+          if (view === 'trajectory') renderTrajectoryView(getActiveConversation());
+          return;
+        }
+        var previous = activeSessionView;
+        if (previous === 'chat' && conversationScroll) var previousScroll = conversationScroll.scrollTop;
+        activeSessionView = view;
+        closeViewOptions();
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        closeWorkspacePicker(false);
+        closeConversationMoreMenu(false);
+        applyConversationView();
+        if (conversationScroll) {
+          if (view === 'trajectory') {
+            conversationScroll.scrollTop = 0;
+          } else {
+            (function (position) { requestAnimationFrame(function () { conversationScroll.scrollTop = position; }); })(previousScroll || 0);
+          }
+        }
+      }
+
+      sessionTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () { setConversationView(tab.getAttribute('data-view-tab')); });
+      });
+
+      function closeSessionActionsMenu(restoreFocus) {
+        var trigger = sessionActionsTrigger;
+        if (sessionActionsMenu) sessionActionsMenu.hidden = true;
+        sessionActionsTargetId = null;
+        sessionActionsTrigger = null;
+        if (!trigger) return;
+        trigger.setAttribute('aria-expanded', 'false');
+        var row = trigger.closest('.session-row');
+        if (row) row.classList.remove('menu-open');
+        if (restoreFocus && trigger.isConnected) trigger.focus();
+      }
+
+      function positionSessionActionsMenu() {
+        if (!sessionActionsMenu || !sessionActionsTrigger) return;
+        var triggerRect = sessionActionsTrigger.getBoundingClientRect();
+        var menuRect = sessionActionsMenu.getBoundingClientRect();
+        var gutter = 8;
+        var maxLeft = Math.max(gutter, window.innerWidth - menuRect.width - gutter);
+        var left = Math.min(maxLeft, Math.max(gutter, triggerRect.right - menuRect.width));
+        var top = triggerRect.bottom + 4;
+        if (top + menuRect.height > window.innerHeight - gutter) top = triggerRect.top - menuRect.height - 4;
+        if (top < gutter) top = gutter;
+        sessionActionsMenu.style.left = Math.round(left) + 'px';
+        sessionActionsMenu.style.top = Math.round(top) + 'px';
+      }
+
+      function getSessionActionMenuItems() {
+        if (!sessionActionsMenu) return [];
+        return Array.prototype.slice.call(sessionActionsMenu.querySelectorAll('[role="menuitem"]:not(:disabled):not([hidden])'));
+      }
+
+      function renderSessionActionsMenu(conversation) {
+        if (!sessionActionsMenu || !conversation) return;
+        sessionActionsMenu.setAttribute('aria-label', '会话“' + conversation.title + '”的操作');
+        var pinButton = sessionActionsMenu.querySelector('[data-session-action="pin"]');
+        var readButton = sessionActionsMenu.querySelector('[data-session-action="read"]');
+        var archiveButton = sessionActionsMenu.querySelector('[data-session-action="archive"]');
+        if (pinButton) {
+          pinButton.hidden = !!conversation.archived;
+          pinButton.querySelector('span').textContent = conversation.pinned ? '取消置顶' : '置顶会话';
+        }
+        if (readButton) {
+          readButton.hidden = !!conversation.archived;
+          readButton.querySelector('span').textContent = conversation.unread ? '标为已读' : '标为未读';
+          readButton.querySelector('use').setAttribute('href', conversation.unread ? '#i-mail-open' : '#i-mail');
+        }
+        if (archiveButton) {
+          archiveButton.querySelector('span').textContent = conversation.archived ? '取消归档' : '归档会话';
+          archiveButton.querySelector('use').setAttribute('href', conversation.archived ? '#i-unarchive' : '#i-archive');
+        }
+      }
+
+      function openSessionActionsMenu(conversationId, trigger, focusFirst) {
+        if (!sessionActionsMenu || !trigger) return;
+        var conversation = getConversation(conversationId);
+        if (!conversation) return;
+        closeViewOptions();
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        sessionActionsTargetId = conversationId;
+        sessionActionsTrigger = trigger;
+        trigger.setAttribute('aria-expanded', 'true');
+        var row = trigger.closest('.session-row');
+        if (row) row.classList.add('menu-open');
+        renderSessionActionsMenu(conversation);
+        sessionActionsMenu.hidden = false;
+        positionSessionActionsMenu();
+        if (focusFirst) {
+          var items = getSessionActionMenuItems();
+          if (items.length) items[0].focus();
+        }
+      }
+
+      function toggleSessionActionsMenu(conversationId, trigger) {
+        if (!sessionActionsMenu || !trigger) return;
+        if (sessionActionsTargetId === conversationId && sessionActionsTrigger === trigger && !sessionActionsMenu.hidden) {
+          closeSessionActionsMenu(true);
+          return;
+        }
+        closeSessionActionsMenu(false);
+        openSessionActionsMenu(conversationId, trigger, false);
+      }
+
+      function closeConversationMoreMenu(restoreFocus) {
+        var wasOpen = !!(conversationMoreMenu && !conversationMoreMenu.hidden);
+        if (conversationMoreMenu) conversationMoreMenu.hidden = true;
+        if (conversationMoreBtn) {
+          conversationMoreBtn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && wasOpen && conversationMoreBtn.isConnected) conversationMoreBtn.focus();
+        }
+      }
+
+      function positionConversationMoreMenu() {
+        if (!conversationMoreMenu || !conversationMoreBtn) return;
+        var triggerRect = conversationMoreBtn.getBoundingClientRect();
+        var menuRect = conversationMoreMenu.getBoundingClientRect();
+        var gutter = 8;
+        var maxLeft = Math.max(gutter, window.innerWidth - menuRect.width - gutter);
+        var left = Math.min(maxLeft, Math.max(gutter, triggerRect.right - menuRect.width));
+        var top = triggerRect.bottom + 4;
+        if (top + menuRect.height > window.innerHeight - gutter) top = Math.max(gutter, triggerRect.top - menuRect.height - 4);
+        conversationMoreMenu.style.left = Math.round(left) + 'px';
+        conversationMoreMenu.style.top = Math.round(top) + 'px';
+      }
+
+      function getConversationMoreMenuItems() {
+        if (!conversationMoreMenu) return [];
+        return Array.prototype.slice.call(conversationMoreMenu.querySelectorAll('[role="menuitem"]:not(:disabled):not([hidden])'));
+      }
+
+      function openConversationMoreMenu(focusFirst) {
+        if (!conversationMoreMenu || !conversationMoreBtn) return;
+        if (!chat.activeId || !getConversation(chat.activeId)) return;
+        closeViewOptions();
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        closeWorkspacePicker(false);
+        closeModelPicker(false);
+        closeUsagePopover(false);
+        conversationMoreMenu.hidden = false;
+        conversationMoreBtn.setAttribute('aria-expanded', 'true');
+        positionConversationMoreMenu();
+        if (focusFirst) {
+          var items = getConversationMoreMenuItems();
+          if (items.length) items[0].focus();
+        }
+      }
+
+      function toggleConversationMoreMenu() {
+        if (!conversationMoreMenu || !conversationMoreBtn) return;
+        if (!conversationMoreMenu.hidden) {
+          closeConversationMoreMenu(true);
+          return;
+        }
+        openConversationMoreMenu(false);
+      }
+
+      if (conversationMoreBtn) conversationMoreBtn.addEventListener('click', function () { toggleConversationMoreMenu(); });
+      if (conversationMoreMenu) conversationMoreMenu.addEventListener('click', function (event) {
+        var target = event.target.closest('[data-conversation-more-action]');
+        if (!target || target.disabled) return;
+        var conversationId = chat.activeId;
+        var action = target.getAttribute('data-conversation-more-action');
+        closeConversationMoreMenu(true);
+        if (!conversationId) return;
+        if (action === 'markdown') copyConversationMarkdown(conversationId);
+        else if (action === 'copy-id') copyConversationId(conversationId);
+        else if (action === 'export') exportConversationLog(conversationId);
+        else if (action === 'delete') deleteConversation(conversationId);
+      });
+      document.addEventListener('click', function (event) {
+        if (!conversationMoreMenu || conversationMoreMenu.hidden) return;
+        if (conversationMoreMenu.contains(event.target)) return;
+        if (conversationMoreBtn && conversationMoreBtn.contains(event.target)) return;
+        closeConversationMoreMenu(false);
+      });
+      document.addEventListener('focusin', function (event) {
+        if (!conversationMoreMenu || conversationMoreMenu.hidden) return;
+        if (conversationMoreMenu.contains(event.target) || event.target === conversationMoreBtn) return;
+        closeConversationMoreMenu(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (!conversationMoreMenu || conversationMoreMenu.hidden) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeConversationMoreMenu(true);
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+        var items = getConversationMoreMenuItems();
+        if (!items.length) return;
+        var index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown') index = index < 0 ? 0 : (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') index = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') index = 0;
+        else index = items.length - 1;
+        event.preventDefault();
+        items[index].focus();
+      });
+      window.addEventListener('resize', function () { closeConversationMoreMenu(false); });
+
+      function appendWorkspaceHeading(workspace, depth, expanded, topGap) {
+        var group = document.createElement('div');
+        group.className = 'workspace-group' + (topGap ? ' sub' : '');
+        var heading = document.createElement('button');
+        heading.type = 'button';
+        heading.className = 'workspace-title' + (workspace.id === activeWorkspaceId ? ' active' : '');
+        heading.title = workspace.name;
+        heading.setAttribute('aria-pressed', workspace.id === activeWorkspaceId ? 'true' : 'false');
+        heading.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        heading.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg><span></span>';
+        heading.querySelector('span').textContent = workspace.name;
+        if (depth > 0) heading.style.paddingLeft = workspaceTreeIndent(depth, 5) + 'px';
+        heading.addEventListener('click', function () { toggleWorkspace(workspace.id); });
+        group.appendChild(heading);
+        if (workspace.id !== UNCATEGORIZED_WORKSPACE_ID) {
+          var actions = document.createElement('div');
+          actions.className = 'workspace-row-actions';
+          var moreButton = document.createElement('button');
+          moreButton.type = 'button';
+          moreButton.className = 'icon-btn workspace-menu-btn';
+          moreButton.setAttribute('aria-label', '工作区“' + workspace.name + '”的操作');
+          moreButton.title = '工作区操作';
+          moreButton.setAttribute('aria-haspopup', 'menu');
+          moreButton.setAttribute('aria-expanded', 'false');
+          moreButton.setAttribute('aria-controls', 'workspaceActionsMenu');
+          moreButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>';
+          moreButton.addEventListener('click', function (event) {
+            event.stopPropagation();
+            moreButton.focus({ preventScroll: true });
+            toggleWorkspaceActionsMenu(workspace.id, moreButton);
+          });
+          moreButton.addEventListener('keydown', function (event) {
+            if (event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            event.stopPropagation();
+            moreButton.focus({ preventScroll: true });
+            openWorkspaceActionsMenu(workspace.id, moreButton, true);
+          });
+          actions.appendChild(moreButton);
+          var newSessionButton = document.createElement('button');
+          newSessionButton.type = 'button';
+          newSessionButton.className = 'icon-btn workspace-new-session';
+          newSessionButton.setAttribute('aria-label', '在“' + workspace.name + '”中新建会话');
+          newSessionButton.title = '新建会话';
+          newSessionButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>';
+          newSessionButton.addEventListener('click', function (event) {
+            event.stopPropagation();
+            startSessionInWorkspace(workspace.id);
+          });
+          actions.appendChild(newSessionButton);
+          group.appendChild(actions);
+        }
+        sessionList.appendChild(group);
+      }
+
+      function renderSessionList() {
+        if (!sessionList) return;
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        sessionList.textContent = '';
+        var terms = searchOpen ? searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+        var archivedFilter = viewOptions.archivedFilter;
+        var visibleConversations = conversations.filter(function (conversation) {
+          return matchesArchivedFilter(conversation, archivedFilter);
+        });
+        var matched = visibleConversations.filter(function (conversation) {
+          return conversationMatchesSearch(conversation, terms);
+        });
+        if (workspaceSectionLabel) workspaceSectionLabel.textContent = viewOptions.groupBy === 'flat' ? '会话' : '工作区';
+        if (viewOptions.groupBy === 'flat') {
+          var flatItems = orderedConversations(matched);
+          if (!flatItems.length) {
+            if (terms.length) appendEmptySessions('无匹配结果');
+            else if (archivedFilter === 'only') appendEmptySessions('暂无已归档会话', true);
+            else appendEmptySessions('暂无会话');
+            return;
+          }
+          flatItems.forEach(function (conversation) { appendSessionButton(conversation, 0); });
+          return;
+        }
+        if (terms.length && !matched.length) {
+          appendEmptySessions('无匹配结果');
+          return;
+        }
+        if (archivedFilter === 'only' && !matched.length) {
+          appendEmptySessions('暂无已归档会话', true);
+          return;
+        }
+        if (viewOptions.groupBy === 'workspace-tree') {
+          var renderBranch = function (workspace, depth, index) {
+            var items = matched.filter(function (conversation) {
+              return conversation.workspaceId === workspace.id;
+            });
+            var children = getWorkspaceChildren(workspace.id);
+            if ((terms.length || archivedFilter === 'only') && !subtreeHasMatches(workspace.id, matched)) return;
+            var expanded = terms.length > 0 || !workspace.collapsed;
+            appendWorkspaceHeading(workspace, depth, expanded, depth > 0 || index > 0);
+            if (!expanded) return;
+            if (items.length) {
+              orderedConversations(items).forEach(function (conversation) { appendSessionButton(conversation, depth); });
+            } else if (!terms.length && workspace.id === activeWorkspaceId &&
+              !children.some(function (child) { return subtreeHasMatches(child.id, matched); })) {
+              appendEmptySessions('暂无会话');
+            }
+            children.forEach(function (child, childIndex) { renderBranch(child, depth + 1, childIndex); });
+          };
+          getWorkspaceChildren(null).forEach(function (workspace, index) { renderBranch(workspace, 0, index); });
+          return;
+        }
+        workspaces.forEach(function (workspace, index) {
+          var items = matched.filter(function (conversation) {
+            return conversation.workspaceId === workspace.id;
+          });
+          if ((terms.length || archivedFilter === 'only') && !items.length) return;
+          var expanded = terms.length > 0 || !workspace.collapsed;
+          appendWorkspaceHeading(workspace, 0, expanded, index > 0);
+          if (!expanded) return;
+          if (!items.length) {
+            if (!terms.length && workspace.id === activeWorkspaceId) appendEmptySessions('暂无会话');
+            return;
+          }
+          orderedConversations(items).forEach(function (conversation) { appendSessionButton(conversation, 0); });
+        });
+      }
+
+      function renderViewOptionsMenu() {
+        if (!viewOptionsMenu) return;
+        viewOptionsMenu.querySelectorAll('[data-view-group]').forEach(function (button) {
+          button.setAttribute('aria-checked', button.getAttribute('data-view-group') === viewOptions.groupBy ? 'true' : 'false');
+        });
+        viewOptionsMenu.querySelectorAll('[data-view-order]').forEach(function (button) {
+          button.setAttribute('aria-checked', button.getAttribute('data-view-order') === viewOptions.orderBy ? 'true' : 'false');
+        });
+        viewOptionsMenu.querySelectorAll('[data-view-archive]').forEach(function (button) {
+          button.setAttribute('aria-checked', button.getAttribute('data-view-archive') === viewOptions.archivedFilter ? 'true' : 'false');
+        });
+      }
+
+      function closeViewOptions() {
+        if (viewOptionsMenu) viewOptionsMenu.hidden = true;
+        if (viewOptionsBtn) viewOptionsBtn.setAttribute('aria-expanded', 'false');
+      }
+
+      function toggleViewOptions() {
+        if (!viewOptionsMenu) return;
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        var open = viewOptionsMenu.hidden;
+        if (!open) {
+          closeViewOptions();
+          return;
+        }
+        renderViewOptionsMenu();
+        viewOptionsMenu.hidden = false;
+        viewOptionsBtn.setAttribute('aria-expanded', 'true');
+      }
+
+      function openSearch() {
+        closeViewOptions();
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+        if (!searchOpen) {
+          searchOpen = true;
+          if (workspaceHead) workspaceHead.hidden = true;
+          if (workspaceSearch) workspaceSearch.hidden = false;
+          if (sessionSearchBtn) sessionSearchBtn.setAttribute('aria-expanded', 'true');
+          renderSessionList();
+        }
+        if (sessionSearchInput) sessionSearchInput.focus();
+      }
+
+      function closeSearch() {
+        if (!searchOpen) return;
+        searchOpen = false;
+        searchQuery = '';
+        if (sessionSearchInput) sessionSearchInput.value = '';
+        if (workspaceHead) workspaceHead.hidden = false;
+        if (workspaceSearch) workspaceSearch.hidden = true;
+        if (sessionSearchBtn) sessionSearchBtn.setAttribute('aria-expanded', 'false');
+        renderSessionList();
+      }
+
+      function applyViewOption(kind, value) {
+        if (kind === 'group' && (value === 'workspace' || value === 'workspace-tree' || value === 'flat')) viewOptions.groupBy = value;
+        if (kind === 'order' && (value === 'updated' || value === 'manual')) viewOptions.orderBy = value;
+        if (kind === 'archive' && (value === 'default' || value === 'show' || value === 'only')) viewOptions.archivedFilter = value;
+        saveHistoryState();
+        renderViewOptionsMenu();
+        renderSessionList();
+        closeViewOptions();
+      }
+
+      function showWelcome() {
+        closeConversationMoreMenu(false);
+        if (thread) thread.textContent = '';
+        setView('welcome', '新会话');
+        updateWorkspaceContext();
+        activeSessionView = 'chat';
+        if (trajectoryView) {
+          trajectoryView.hidden = true;
+          trajectoryView.textContent = '';
+        }
+        main.setAttribute('data-conversation-view', 'chat');
+        syncSessionTabsState();
+        renderComposerStats();
+        syncSendState();
+      }
+
+      function openConversation(id) {
+        if (blockWhileBusy()) return;
+        var conversation = null;
+        for (var i = 0; i < conversations.length; i++) {
+          if (conversations[i].id === id) { conversation = conversations[i]; break; }
+        }
+        if (!conversation) return;
+        if (conversation.archived) {
+          showToast('已归档的会话不可打开，请先取消归档。');
+          return;
+        }
+        activeWorkspaceId = conversation.workspaceId;
+        chat.activeId = conversation.id;
+        conversation.unread = false;
+        saveHistoryState();
+        renderSessionList();
+        renderConversation(conversation);
+        closeMobileSidebar();
+      }
+
+      function startSessionInWorkspace(id) {
+        if (blockWhileBusy()) return;
+        var workspace = getWorkspace(id);
+        if (!workspace) return;
+        workspace.collapsed = false;
+        var ancestor = getWorkspace(workspace.parentId);
+        while (ancestor) {
+          ancestor.collapsed = false;
+          ancestor = getWorkspace(ancestor.parentId);
+        }
+        activeWorkspaceId = workspace.id;
+        chat.generation += 1;
+        chat.activeId = null;
+        if (viewOptions.archivedFilter === 'only') viewOptions.archivedFilter = 'default';
+        saveHistoryState();
+        renderSessionList();
+        showWelcome();
+        input.focus();
+        closeMobileSidebar();
+      }
+
+      function toggleWorkspace(id) {
+        var workspace = getWorkspace(id);
+        if (!workspace) return;
+        workspace.collapsed = !workspace.collapsed;
+        var currentConversation = getActiveConversation();
+        if (!currentConversation || currentConversation.workspaceId === workspace.id) {
+          activeWorkspaceId = workspace.id;
+          updateWorkspaceContext();
+        }
+        saveHistoryState();
+        renderSessionList();
+      }
+
+      function toggleArchived(id) {
+        if (blockWhileBusy()) return;
+        var conversation = null;
+        for (var i = 0; i < conversations.length; i++) {
+          if (conversations[i].id === id) { conversation = conversations[i]; break; }
+        }
+        if (!conversation) return;
+        conversation.archived = !conversation.archived;
+        if (conversation.archived) {
+          conversation.pinned = false;
+          conversation.unread = false;
+        }
+        if (conversation.archived && chat.activeId === conversation.id) {
+          chat.generation += 1;
+          chat.activeId = null;
+          showWelcome();
+        }
+        saveHistoryState();
+        renderSessionList();
+        showToast(conversation.archived ? '会话已归档' : '已取消归档');
+      }
+
+      function deleteConversation(id) {
+        if (blockWhileBusy()) return;
+        var index = -1;
+        for (var i = 0; i < conversations.length; i++) {
+          if (conversations[i].id === id) { index = i; break; }
+        }
+        if (index < 0) return;
+        var conversation = conversations[index];
+        if (!window.confirm('删除会话「' + conversation.title + '」？删除后无法恢复。')) return;
+        var wasActive = chat.activeId === conversation.id;
+        conversations.splice(index, 1);
+        if (wasActive) {
+          chat.generation += 1;
+          chat.activeId = null;
+          showWelcome();
+        }
+        saveHistoryState();
+        renderSessionList();
+        showToast('已删除会话');
+      }
+
+      function archiveWorkspaceSessions(id) {
+        var workspace = getWorkspace(id);
+        if (!workspace || id === UNCATEGORIZED_WORKSPACE_ID) return;
+        var candidates = conversations.filter(function (conversation) {
+          return conversation.workspaceId === id && !conversation.archived;
+        });
+        if (!candidates.length) {
+          showToast('没有可归档的会话');
+          return;
+        }
+        var activeConversation = getActiveConversation();
+        if (chat.busy && activeConversation && activeConversation.workspaceId === id) {
+          showToast('有 1 个会话正在执行任务，请稍后重试');
+          return;
+        }
+        candidates.forEach(function (conversation) {
+          conversation.archived = true;
+          conversation.pinned = false;
+          conversation.unread = false;
+        });
+        if (activeConversation && activeConversation.archived) {
+          chat.generation += 1;
+          chat.activeId = null;
+          showWelcome();
+        }
+        saveHistoryState();
+        renderSessionList();
+        showToast('已归档 ' + candidates.length + ' 个会话');
+      }
+
+      function renameConversation(id) {
+        var conversation = getConversation(id);
+        if (!conversation) return;
+        var nextTitle = window.prompt('重命名会话', conversation.title);
+        if (nextTitle === null) return;
+        nextTitle = nextTitle.trim().slice(0, 60);
+        if (!nextTitle) {
+          showToast('会话名称不能为空');
+          return;
+        }
+        if (nextTitle === conversation.title) return;
+        conversation.title = nextTitle;
+        saveHistoryState();
+        renderSessionList();
+        if (chat.activeId === conversation.id && title) title.textContent = conversation.title;
+        showToast('已重命名会话');
+      }
+
+      function toggleConversationPin(id) {
+        var conversation = getConversation(id);
+        if (!conversation || conversation.archived) return;
+        conversation.pinned = !conversation.pinned;
+        saveHistoryState();
+        renderSessionList();
+        showToast(conversation.pinned ? '已置顶会话' : '已取消置顶');
+      }
+
+      function toggleConversationUnread(id) {
+        var conversation = getConversation(id);
+        if (!conversation || conversation.archived) return;
+        conversation.unread = !conversation.unread;
+        saveHistoryState();
+        renderSessionList();
+        showToast(conversation.unread ? '已标为未读' : '已标为已读');
+      }
+
+      function incrementedForkTitle(title) {
+        var ascii = /^(.*?)\((\d+)\)$/.exec(title);
+        if (ascii) return ascii[1] + '(' + (Number(ascii[2]) + 1) + ')';
+        var fullWidth = /^(.*?)（(\d+)）$/.exec(title);
+        if (fullWidth) return fullWidth[1] + '（' + (Number(fullWidth[2]) + 1) + '）';
+        return title + ' (1)';
+      }
+
+      function nextForkTitle(title) {
+        var taken = Object.create(null);
+        conversations.forEach(function (conversation) { taken[conversation.title] = true; });
+        var next = incrementedForkTitle(title);
+        while (taken[next]) next = incrementedForkTitle(next);
+        if (next.length > 60) {
+          var base = next.slice(0, 54);
+          var suffix = 2;
+          next = base + ' (' + suffix + ')';
+          while (taken[next]) {
+            suffix += 1;
+            next = base + ' (' + suffix + ')';
+          }
+        }
+        return next;
+      }
+
+      function addForkedConversation(source, forkedEvents, toastMessage) {
+        var now = Date.now();
+        var forked = {
+          id: newId('c'),
+          workspaceId: source.workspaceId,
+          title: nextForkTitle(source.title),
+          createdAt: now,
+          updatedAt: now,
+          archived: false,
+          pinned: false,
+          unread: false,
+          events: forkedEvents,
+          messages: deriveMessagesFromEvents(forkedEvents)
+        };
+        var sourceIndex = conversations.indexOf(source);
+        if (sourceIndex < 0) conversations.unshift(forked);
+        else conversations.splice(sourceIndex, 0, forked);
+        var workspace = getWorkspace(source.workspaceId);
+        while (workspace) {
+          workspace.collapsed = false;
+          workspace = getWorkspace(workspace.parentId);
+        }
+        if (viewOptions.archivedFilter === 'only') viewOptions.archivedFilter = 'default';
+        activeWorkspaceId = source.workspaceId;
+        chat.generation += 1;
+        chat.activeId = forked.id;
+        saveHistoryState();
+        renderSessionList();
+        renderConversation(forked);
+        closeMobileSidebar();
+        showToast(toastMessage);
+        return forked;
+      }
+
+      function forkConversation(id) {
+        if (blockWhileBusy()) return;
+        var source = getConversation(id);
+        if (!source) return;
+        var forkedEvents = source.events.map(function (event) { return JSON.parse(JSON.stringify(event)); });
+        addForkedConversation(source, forkedEvents, '已分叉会话');
+      }
+
+      function branchConversationAtTurn(id, turnNumber) {
+        if (blockWhileBusy()) return;
+        var source = getConversation(id);
+        if (!source || !Number.isInteger(turnNumber)) return;
+        var cutIndex = -1;
+        for (var i = 0; i < source.events.length; i++) {
+          var event = source.events[i];
+          if (event.type === 'turn/end' && event.data && event.data.turn === turnNumber) {
+            cutIndex = i;
+            break;
+          }
+        }
+        if (cutIndex < 0) {
+          showToast('这一轮尚未完成，暂时不能分支');
+          return;
+        }
+        var forkedEvents = JSON.parse(JSON.stringify(source.events.slice(0, cutIndex + 1)));
+        addForkedConversation(source, forkedEvents, '已在新对话中分支');
+      }
+
+      function fallbackCopyText(text) {
+        var textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        textarea.setSelectionRange(0, textarea.value.length);
+        var copied = false;
+        try {
+          copied = document.execCommand('copy');
+        } catch (error) {
+          copied = false;
+        }
+        document.body.removeChild(textarea);
+        return copied;
+      }
+
+      function copyConversationId(id) {
+        var text = String(id);
+        writeClipboardText(text).then(function (copied) {
+          showToast(copied ? 'Session ID 已复制' : '复制失败，请重试');
+        });
+      }
+
+      // Markdown transcript formatting follows DSH session-log-export: title, user messages
+      // as quotes, the final assistant reply as normal Markdown, and intermediate assistant/
+      // tool activity folded into <details>. Reasoning/system/context/runtime events are not
+      // part of the readable transcript.
+      function markdownTrimBlankEdgeLines(text) {
+        var lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+        var start = 0, end = lines.length;
+        while (start < end && lines[start].trim() === '') start += 1;
+        while (end > start && lines[end - 1].trim() === '') end -= 1;
+        return lines.slice(start, end).join('\n');
+      }
+      function markdownOpeningFence(line) {
+        var opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (!opening) return null;
+        var marker = String(opening[1]);
+        var info = String(opening[2]);
+        if (marker.charAt(0) === '`' && info.indexOf('`') >= 0) return null;
+        return { character: marker.charAt(0), length: marker.length };
+      }
+      function markdownClosesFence(line, fence) {
+        var closing = new RegExp('^ {0,3}' + (fence.character === '`' ? '`' : '~') + '{' + fence.length + ',}\\s*$');
+        return closing.test(line);
+      }
+      function markdownScan(text) {
+        var lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+        var scanned = [];
+        var fence = null;
+        var indented = false;
+        lines.forEach(function (line) {
+          if (fence) {
+            scanned.push({ text: line, code: true });
+            if (markdownClosesFence(line, fence)) fence = null;
+            return;
+          }
+          var opening = markdownOpeningFence(line);
+          if (opening) {
+            fence = opening;
+            indented = false;
+            scanned.push({ text: line, code: true });
+            return;
+          }
+          if (/^(?: {4}|\t)/.test(line)) {
+            indented = true;
+            scanned.push({ text: line, code: true });
+            return;
+          }
+          scanned.push({ text: line, code: indented && line.trim() === '' });
+          if (line.trim() !== '') indented = false;
+        });
+        return { lines: scanned, openFence: fence };
+      }
+      function markdownCloseUnfinishedFence(text) {
+        var scan = markdownScan(text);
+        if (!scan.openFence) return text;
+        var content = String(text).replace(/\n+$/, '');
+        return content + '\n' + scan.openFence.character.repeat(scan.openFence.length);
+      }
+      function markdownEscapeWrapperTags(text) {
+        return String(text == null ? '' : text).replace(/<(?=\/?(?:details|summary)(?=[\s/>]))/gi, '&lt;');
+      }
+      function markdownEscapeWrapperTagsOutsideFences(text) {
+        return markdownScan(text).lines.map(function (line) {
+          return line.code ? line.text : markdownEscapeWrapperTags(line.text);
+        }).join('\n');
+      }
+      function markdownFenced(text, language) {
+        var content = String(text == null ? '' : text).replace(/\n+$/, '');
+        var runs = content.match(/`+/g) || [];
+        var longest = 0;
+        runs.forEach(function (run) { if (run.length > longest) longest = run.length; });
+        var fence = '`'.repeat(Math.max(3, longest + 1));
+        return fence + String(language || '') + '\n' + content + '\n' + fence;
+      }
+      function markdownJsonArguments(text) {
+        var raw = String(text == null ? '' : text);
+        try { return JSON.stringify(JSON.parse(raw), null, 2); } catch (error) { return raw; }
+      }
+      function markdownQuote(text) {
+        return String(text).replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').map(function (line) {
+          return line === '' ? '>' : '> ' + line;
+        }).join('\n');
+      }
+      function markdownProcessEntry(entry) {
+        if (entry.kind === 'assistant') {
+          var assistantText = markdownEscapeWrapperTagsOutsideFences(
+            markdownCloseUnfinishedFence(markdownTrimBlankEdgeLines(entry.text))
+          );
+          return '**Assistant**\n\n' + assistantText;
+        }
+        var heading = '**Tool: `' + markdownEscapeWrapperTags(entry.name) + '`**';
+        var argumentsText = entry.arguments === ''
+          ? '(no arguments)'
+          : markdownFenced(markdownJsonArguments(entry.arguments), 'json');
+        var result = entry.result;
+        var resultHeading = result && result.isError === true ? '**Result (error)**' : '**Result**';
+        var resultBody;
+        if (!result) {
+          resultBody = '(no result recorded)';
+        } else if (result.reason) {
+          resultBody = 'Error: ' + markdownEscapeWrapperTags(result.reason);
+          if (result.text) resultBody += '\n\n' + markdownFenced(result.text);
+        } else if (!result.text) {
+          resultBody = '(no output)';
+        } else {
+          resultBody = markdownFenced(result.text);
+        }
+        return heading + '\n\n' + argumentsText + '\n\n' + resultHeading + '\n\n' + resultBody;
+      }
+      function markdownCollapsibleSection(entries) {
+        var summary = entries.length === 1 ? '1 previous message' : entries.length + ' previous messages';
+        var body = entries.map(markdownProcessEntry).join('\n\n');
+        return '<details><summary>' + summary + '</summary>\n\n' + body + '\n\n</details>';
+      }
+      function formatConversationMarkdown(conversation) {
+        var rawTitle = String(conversation && conversation.title || '').replace(/\r\n?|\n/g, ' ').trim();
+        var sections = ['# ' + (rawTitle || 'Untitled Session')];
+        var turns = [];
+        var current = null;
+        function beginTurn() {
+          current = { segments: [], calls: Object.create(null) };
+          turns.push(current);
+          return current;
+        }
+        function activeTurn() { return current || beginTurn(); }
+        function toolCallId(data, event) {
+          return String(data.callId || data.toolCallId || data.id || ('event-' + event.seq));
+        }
+        function toolName(data) {
+          return String(data.name || data.toolName || data.tool || 'unknown');
+        }
+        (Array.isArray(conversation && conversation.events) ? conversation.events : []).forEach(function (event) {
+          var data = event.data || {};
+          if (event.type === 'turn/start') { beginTurn(); return; }
+          if (event.type === 'turn/end') { current = null; return; }
+          if (event.type === 'user/message') {
+            var userText = typeof data.content === 'string' ? data.content : '';
+            if (userText.trim() !== '') activeTurn().segments.push({ kind: 'user', text: userText });
+            return;
+          }
+          if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            var assistantText = typeof data.content === 'string' ? data.content : '';
+            if (markdownTrimBlankEdgeLines(assistantText) !== '') {
+              activeTurn().segments.push({ kind: 'assistant', text: assistantText, attempt: event.type === 'assistant/attempt' });
+            }
+            return;
+          }
+          if (event.type === 'tool/call') {
+            var input = data.arguments !== undefined ? data.arguments
+              : (data.args !== undefined ? data.args : (data.input !== undefined ? data.input : ''));
+            var argsText = typeof input === 'string' ? input : JSON.stringify(input == null ? {} : input, null, 2);
+            var entry = { kind: 'tool', name: toolName(data), arguments: argsText, result: null };
+            var callTurn = activeTurn();
+            callTurn.segments.push(entry);
+            callTurn.calls[toolCallId(data, event)] = entry;
+            return;
+          }
+          if (event.type === 'tool/result') {
+            var output = data.content !== undefined ? data.content
+              : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : ''));
+            var outputText = typeof output === 'string' ? output : JSON.stringify(output == null ? '' : output, null, 2);
+            var resultTurn = activeTurn();
+            var callId = toolCallId(data, event);
+            var toolEntry = resultTurn.calls[callId];
+            if (!toolEntry) {
+              toolEntry = { kind: 'tool', name: toolName(data), arguments: '', result: null };
+              resultTurn.segments.push(toolEntry);
+              resultTurn.calls[callId] = toolEntry;
+            }
+            var reason = typeof data.error === 'string' ? data.error
+              : (data.error && typeof data.error.message === 'string' ? data.error.message : String(data.reason || ''));
+            toolEntry.result = { text: outputText, isError: !!(data.error || data.isError), reason: reason };
+          }
+        });
+        turns.forEach(function (turn) {
+          if (!turn.segments.length) return;
+          var last = turn.segments[turn.segments.length - 1];
+          var finalIndex = last.kind === 'assistant' && !last.attempt ? turn.segments.length - 1 : -1;
+          var end = finalIndex < 0 ? turn.segments.length : finalIndex;
+          var pending = [];
+          function flushPending() {
+            if (!pending.length) return;
+            sections.push(markdownCollapsibleSection(pending));
+            pending = [];
+          }
+          for (var i = 0; i < end; i++) {
+            var segment = turn.segments[i];
+            if (segment.kind === 'user') {
+              flushPending();
+              sections.push(markdownQuote(segment.text));
+            } else {
+              pending.push(segment);
+            }
+          }
+          flushPending();
+          if (finalIndex >= 0) {
+            var finalText = markdownCloseUnfinishedFence(markdownTrimBlankEdgeLines(turn.segments[finalIndex].text));
+            if (finalText.trim() !== '') sections.push(finalText);
+          }
+        });
+        return sections.join('\n\n').trimEnd() + '\n';
+      }
+      function copyConversationMarkdown(id) {
+        var conversation = getConversation(id);
+        if (!conversation) return;
+        var markdown;
+        try {
+          markdown = formatConversationMarkdown(conversation);
+        } catch (error) {
+          showToast('无法生成会话 Markdown，请重试');
+          return;
+        }
+        writeClipboardText(markdown).then(function (copied) {
+          showToast(copied ? 'Session 已复制为 Markdown' : '复制失败，请重试');
+        });
+      }
+
+      function exportConversationLog(id) {
+        var conversation = getConversation(id);
+        if (!conversation) return;
+        var workspace = getWorkspace(conversation.workspaceId);
+        var payload = {
+          format: 'zhibank-ai-session-log',
+          version: HISTORY_VERSION,
+          exportedAt: new Date().toISOString(),
+          session: {
+            id: conversation.id,
+            title: conversation.title,
+            workspaceId: conversation.workspaceId,
+            workspaceName: workspace ? workspace.name : '',
+            createdAt: conversation.createdAt,
+            updatedAt: conversation.updatedAt
+          },
+          events: conversation.events
+        };
+        var json = JSON.stringify(payload, null, 2);
+        var now = new Date();
+        var stamp = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0')
+          + '-' + String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+        var safeTitle = String(conversation.title || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 32).replace(/[. ]+$/g, '');
+        var filename = 'zhibank-ai-session-' + (safeTitle || 'conversation') + '-' + stamp + '.json';
+        var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        showToast('会话日志已导出');
+      }
+
+      function createWorkspace(parentId) {
+        if (blockWhileBusy()) return;
+        if (typeof parentId !== 'string' || !getWorkspace(parentId) || parentId === UNCATEGORIZED_WORKSPACE_ID) {
+          parentId = null;
+        }
+        var usedNames = Object.create(null);
+        workspaces.forEach(function (workspace) { usedNames[workspace.name] = true; });
+        var name = '新工作区';
+        var number = 2;
+        while (usedNames[name]) {
+          name = '新工作区 ' + number;
+          number += 1;
+        }
+        var workspace = { id: newId('w'), name: name, createdAt: Date.now(), collapsed: false, parentId: parentId };
+        workspaces.push(workspace);
+        var ancestor = getWorkspace(parentId);
+        while (ancestor) {
+          ancestor.collapsed = false;
+          ancestor = getWorkspace(ancestor.parentId);
+        }
+        activeWorkspaceId = workspace.id;
+        chat.activeId = null;
+        viewOptions.archivedFilter = 'default';
+        if (parentId) viewOptions.groupBy = 'workspace-tree';
+        saveHistoryState();
+        renderSessionList();
+        showWelcome();
+        showToast('已新建工作区「' + name + '」');
+        closeMobileSidebar();
+      }
+
+      function renameWorkspace(id) {
+        var workspace = getWorkspace(id);
+        if (!workspace) return;
+        if (id === UNCATEGORIZED_WORKSPACE_ID) {
+          showToast('“未分类”工作区不能重命名');
+          return;
+        }
+        var nextName = window.prompt('重命名工作区', workspace.name);
+        if (nextName === null) return;
+        nextName = nextName.trim().slice(0, 40);
+        if (!nextName) {
+          showToast('工作区名称不能为空');
+          return;
+        }
+        if (nextName === workspace.name) return;
+        if (nextName === '未分类') {
+          showToast('“未分类”是保留的工作区名称');
+          return;
+        }
+        for (var i = 0; i < workspaces.length; i++) {
+          if (workspaces[i].id !== id && workspaces[i].name === nextName) {
+            showToast('已存在同名工作区');
+            return;
+          }
+        }
+        workspace.name = nextName;
+        saveHistoryState();
+        renderSessionList();
+        updateWorkspaceContext();
+        var currentConversation = getActiveConversation();
+        if (currentConversation && currentConversation.workspaceId === id && main.getAttribute('data-view') === 'chat') {
+          title.textContent = workspace.name;
+        }
+        showToast('已重命名工作区');
+      }
+
+      function deleteWorkspace(id) {
+        if (blockWhileBusy()) return;
+        var workspace = getWorkspace(id);
+        if (!workspace) return;
+        if (id === UNCATEGORIZED_WORKSPACE_ID) {
+          showToast('“未分类”工作区不能删除');
+          return;
+        }
+        if (!window.confirm('删除工作区「' + workspace.name + '」？其中的会话将移到「未分类」工作区。')) return;
+        var bucket = getWorkspace(UNCATEGORIZED_WORKSPACE_ID);
+        if (!bucket) {
+          bucket = { id: UNCATEGORIZED_WORKSPACE_ID, name: '未分类', createdAt: Date.now(), collapsed: false, parentId: null };
+          workspaces.push(bucket);
+        }
+        var moved = 0;
+        var promotedParentId = workspace.parentId || null;
+        workspaces.forEach(function (item) {
+          if (item.parentId === id) item.parentId = promotedParentId;
+        });
+        conversations.forEach(function (conversation) {
+          if (conversation.workspaceId !== id) return;
+          conversation.workspaceId = bucket.id;
+          moved += 1;
+        });
+        workspaces = workspaces.filter(function (item) { return item.id !== id; });
+        var currentConversation = getActiveConversation();
+        if (activeWorkspaceId === id) {
+          activeWorkspaceId = currentConversation ? currentConversation.workspaceId : bucket.id;
+        }
+        if (currentConversation && currentConversation.workspaceId === bucket.id) activeWorkspaceId = bucket.id;
+        if (currentConversation && currentConversation.workspaceId === bucket.id && main.getAttribute('data-view') === 'chat') {
+          title.textContent = bucket.name;
+        }
+        saveHistoryState();
+        renderSessionList();
+        updateWorkspaceContext();
+        showToast(moved ? '已删除工作区，' + moved + ' 个会话已移到「未分类」' : '已删除工作区');
+      }
+
+      function normalizeTurnError(error) {
+        var message = error && error.message ? String(error.message) : String(error || '未知错误');
+        if (!message) message = '未知错误';
+        if (/Failed to fetch|NetworkError|Load failed/i.test(message)) {
+          message = '网络连接失败，请检查网络或代理是否可用。';
+        }
+        if (/Token 签发失败: HTTP 403/.test(message)) {
+          message += ' 当前页面域名未获代理授权，请从 https://szm.miaoxintechnology.com 访问。';
+        }
+        return message;
+      }
+
+      function appendTurnErrorBox(element, message) {
+        var box = document.createElement('div');
+        box.className = 'turn-error';
+        box.setAttribute('role', 'alert');
+        var errorTitle = document.createElement('div');
+        errorTitle.className = 'turn-error-title';
+        errorTitle.textContent = '本轮运行失败';
+        var detail = document.createElement('div');
+        detail.textContent = message;
+        box.appendChild(errorTitle);
+        box.appendChild(detail);
+        element.appendChild(box);
+      }
+
+      function showTurnError(element, message) {
+        var stick = isNearBottom();
+        appendTurnErrorBox(element, message);
+        if (stick) scrollToBottom();
+      }
+
+      function finishTurn(turn) {
+        turn.thinking = false;
+        turn.element.removeAttribute('aria-busy');
+        chat.busy = false;
+        chat.turn = null;
+        renderSessionList();
+        renderComposerStats();
+        if (activeSessionView === 'trajectory') renderTrajectoryView(getActiveConversation());
+        syncSendState();
+      }
+
+      function recordFailedTurn(conversation, turn, errorMessage, errorCode, finishReason, reasoningMs, completedAt) {
+        var attemptData = { turn: turn.turnNumber, step: 1, content: turn.text };
+        if (turn.reasoningSeen) {
+          attemptData.reasoning = turn.reasoning;
+          attemptData.reasoningMs = reasoningMs;
+        }
+        if (typeof finishReason === 'string' && finishReason) attemptData.finishReason = finishReason;
+        appendConversationEvent(conversation, 'assistant/attempt', attemptData, completedAt);
+        var error = { message: errorMessage };
+        if (errorCode) error.code = errorCode;
+        appendConversationEvent(conversation, 'turn/end', {
+          turn: turn.turnNumber,
+          reason: { kind: 'error', error: error }
+        }, completedAt);
+        conversation.updatedAt = completedAt;
+        saveHistoryState();
+      }
+
+      function startResponse(requestMessages, turn, conversation, requestConfig) {
+        var requestOptions = buildAIRequestOptions(requestConfig.model, requestConfig.reasoningEffort);
+        var retryId = newId('retry');
+        var retryCount = 0;
+
+        function retryDelayForFailure(error, retryNumber) {
+          var providerDelay = error && typeof error.providerRetryAfterMs === 'number' && isFinite(error.providerRetryAfterMs)
+            ? error.providerRetryAfterMs
+            : null;
+          if (providerDelay !== null && providerDelay > 0) {
+            // DSH normal mode: a provider delay inside the max bound replaces local backoff;
+            // a delay beyond max means do not retry instead of sleeping past the configured cap.
+            return providerDelay <= AI_RETRY_MAX_DELAY_MS ? providerDelay : null;
+          }
+          var exponent = Math.min(retryNumber - 1, 1024);
+          var exponential = Math.min(AI_RETRY_INITIAL_DELAY_MS * Math.pow(2, exponent), AI_RETRY_MAX_DELAY_MS);
+          var jitter = 1 - AI_RETRY_JITTER_RATIO + 2 * AI_RETRY_JITTER_RATIO * Math.random();
+          return Math.min(exponential * jitter, AI_RETRY_MAX_DELAY_MS);
+        }
+
+        function retryFailureRecord(error) {
+          var failure = {
+            code: error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN',
+            message: normalizeTurnError(error)
+          };
+          if (error && typeof error.status === 'number' && isFinite(error.status)) failure.status = error.status;
+          if (error && typeof error.providerRetryAfterMs === 'number' && isFinite(error.providerRetryAfterMs) && error.providerRetryAfterMs > 0) {
+            failure.providerRetryAfterMs = error.providerRetryAfterMs;
+          }
+          return failure;
+        }
+
+        function callModel(client) {
+          return client.openAIChatStream(requestMessages, requestOptions, {
+            onReasoningDelta: function (delta) {
+              if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              var deltaAt = Date.now();
+              if (turn.firstDeltaAt === null) turn.firstDeltaAt = deltaAt;
+              if (turn.reasoningStartedAt === null) turn.reasoningStartedAt = deltaAt;
+              if (!turn.reasoningSeen) {
+                turn.reasoningSeen = true;
+                turn.thinking = true;
+                turn.reasoningRow.hidden = false;
+                updateReasoningLabel(turn);
+              }
+              turn.reasoning += delta;
+              if (!turn.reasoningBody.hidden) turn.reasoningBody.textContent = turn.reasoning;
+            },
+            onTextDelta: function (delta) {
+              if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              var textAt = Date.now();
+              if (turn.firstDeltaAt === null) turn.firstDeltaAt = textAt;
+              if (turn.reasoningSeen && turn.reasoningEndedAt === null) turn.reasoningEndedAt = textAt;
+              if (turn.thinking) {
+                turn.thinking = false;
+                updateReasoningLabel(turn);
+              }
+              turn.text += delta;
+              scheduleAssistantRender(turn);
+            }
+          }).then(function (result) {
+            var choice = result && result.choices && result.choices[0];
+            var message = choice && choice.message || {};
+            if (typeof message.content === 'string') turn.text = message.content;
+            if (typeof message.reasoning_content === 'string' && message.reasoning_content) {
+              if (!turn.reasoningSeen) {
+                turn.reasoningSeen = true;
+                turn.reasoningRow.hidden = false;
+              }
+              turn.reasoning = message.reasoning_content;
+              if (!turn.reasoningBody.hidden) turn.reasoningBody.textContent = turn.reasoning;
+            }
+            if (!turn.text.trim()) {
+              var emptyError = new Error('模型没有返回正文内容。');
+              emptyError.name = 'ModelRequestError';
+              emptyError.code = 'EMPTY_RESPONSE';
+              emptyError.finishReason = choice && choice.finish_reason;
+              throw emptyError;
+            }
+            return result;
+          });
+        }
+
+        async function runModelRequest(client) {
+          while (true) {
+            try {
+              return await callModel(client);
+            } catch (error) {
+              if (error && error.aiStaleRequest) throw error;
+              if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              var code = error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN';
+              if (AI_RETRYABLE_CODES.indexOf(code) < 0 || retryCount >= AI_RETRY_MAX_RETRIES) throw error;
+              var retryNumber = retryCount + 1;
+              var delayMs = retryDelayForFailure(error, retryNumber);
+              if (delayMs === null) throw error;
+              retryCount = retryNumber;
+              var failure = retryFailureRecord(error);
+              appendConversationEvent(conversation, 'llm/retry', {
+                retryId: retryId,
+                turn: turn.turnNumber,
+                step: 1,
+                mode: 'normal',
+                retry: retryCount,
+                maxRetries: AI_RETRY_MAX_RETRIES,
+                delayMs: delayMs,
+                failure: failure
+              }, Date.now());
+              saveHistoryState();
+              resetAssistantAttempt(turn);
+              setTurnRetryStatus(turn, '请求失败（' + failure.code + '），' + formatRetryDelay(delayMs) + '后重试（' + retryCount + '/' + AI_RETRY_MAX_RETRIES + '）…');
+              await new Promise(function (resolve) { setTimeout(resolve, delayMs); });
+              if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              appendConversationEvent(conversation, 'llm/retry-started', {
+                retryId: retryId,
+                turn: turn.turnNumber,
+                step: 1,
+                retry: retryCount
+              }, Date.now());
+              saveHistoryState();
+              turn.startedAt = Date.now();
+              setTurnRetryStatus(turn, '正在进行第 ' + retryCount + '/' + AI_RETRY_MAX_RETRIES + ' 次重试…');
+            }
+          }
+        }
+
+        aiClientPromise.then(function (client) {
+          return runModelRequest(client);
+        }).then(function (result) {
+          if (!isCurrentTurn(turn)) return;
+          setTurnRetryStatus(turn, '');
+          var choice = result && result.choices && result.choices[0];
+          var message = choice && choice.message || {};
+          if (typeof message.content === 'string') turn.text = message.content;
+          if (typeof message.reasoning_content === 'string' && message.reasoning_content) {
+            if (!turn.reasoningSeen) {
+              turn.reasoningSeen = true;
+              turn.reasoningRow.hidden = false;
+            }
+            turn.reasoning = message.reasoning_content;
+            if (!turn.reasoningBody.hidden) turn.reasoningBody.textContent = turn.reasoning;
+          }
+          var completedAt = Date.now();
+          var reasoningEnd = turn.reasoningEndedAt === null ? completedAt : turn.reasoningEndedAt;
+          var reasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
+          var reasoningMs = turn.reasoningSeen ? Math.max(0, reasoningEnd - reasoningStart) : 0;
+          var decodeMs = turn.firstDeltaAt === null ? 0 : Math.max(0, completedAt - turn.firstDeltaAt);
+          if (turn.reasoningSeen) {
+            turn.thinking = false;
+            updateReasoningLabel(turn, reasoningMs);
+          }
+          renderAssistantBody(turn);
+          var hasText = !!turn.text.trim();
+          var finish = choice && choice.finish_reason;
+          if (hasText) {
+            var assistantData = { turn: turn.turnNumber, step: 1, content: turn.text };
+            if (turn.reasoningSeen) {
+              assistantData.reasoning = turn.reasoning;
+              assistantData.reasoningMs = reasoningMs;
+            }
+            if (decodeMs > 0) assistantData.decodeMs = decodeMs;
+            if (typeof finish === 'string' && finish) assistantData.finishReason = finish;
+            var usage = normalizeUsageFromResult(result && result.usage);
+            if (usage) assistantData.usage = usage;
+            appendConversationEvent(conversation, 'assistant/message', assistantData, completedAt);
+            appendConversationEvent(conversation, 'turn/end', {
+              turn: turn.turnNumber,
+              reason: { kind: finish === 'length' || finish === 'max_tokens' ? 'max-tokens' : 'completed' }
+            }, completedAt);
+            conversation.updatedAt = completedAt;
+            saveHistoryState();
+          } else {
+            var emptyReplyMessage = normalizeTurnError({ message: '模型没有返回正文内容。' });
+            showTurnError(turn.element, emptyReplyMessage);
+            recordFailedTurn(conversation, turn, emptyReplyMessage, 'EMPTY_RESPONSE', finish, reasoningMs, completedAt);
+            var failedEmpty = conversation.messages[conversation.messages.length - 1];
+            if (failedEmpty && failedEmpty.error) renderAssistantProcess(turn.element, failedEmpty, conversation);
+          }
+          if (hasText && (finish === 'length' || finish === 'max_tokens')) {
+            var stick = isNearBottom();
+            var note = document.createElement('p');
+            note.className = 'assistant-note';
+            note.textContent = '回答已达到长度上限，内容可能未完整。';
+            turn.element.appendChild(note);
+            if (stick) scrollToBottom();
+          }
+          if (hasText) {
+            var storedAssistant = conversation.messages[conversation.messages.length - 1];
+            if (storedAssistant && storedAssistant.role === 'assistant' && !storedAssistant.error) {
+              renderAssistantProcess(turn.element, storedAssistant);
+              attachAssistantFooter(turn.element, storedAssistant, conversation);
+            }
+          }
+          turn.element.setAttribute('data-status', hasText ? 'done' : 'error');
+          finishTurn(turn);
+        }).catch(function (error) {
+          if (error && error.aiStaleRequest) return;
+          if (!isCurrentTurn(turn)) return;
+          setTurnRetryStatus(turn, '');
+          var failedAt = Date.now();
+          var failedReasoningEnd = turn.reasoningEndedAt === null ? failedAt : turn.reasoningEndedAt;
+          var failedReasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
+          var failedReasoningMs = turn.reasoningSeen ? Math.max(0, failedReasoningEnd - failedReasoningStart) : 0;
+          if (turn.reasoningSeen) {
+            turn.thinking = false;
+            updateReasoningLabel(turn, failedReasoningMs);
+          }
+          renderAssistantBody(turn);
+          var errorMessage = normalizeTurnError(error);
+          var errorCode = error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN';
+          var failedFinishReason = error && typeof error.finishReason === 'string' ? error.finishReason : null;
+          showTurnError(turn.element, errorMessage);
+          recordFailedTurn(conversation, turn, errorMessage, errorCode, failedFinishReason,
+            failedReasoningMs, failedAt);
+          var failedStored = conversation.messages[conversation.messages.length - 1];
+          if (failedStored && failedStored.error) renderAssistantProcess(turn.element, failedStored, conversation);
+          turn.element.setAttribute('data-status', 'error');
+          finishTurn(turn);
+        });
+      }
+      document.getElementById('newChatBtn').addEventListener('click', function () {
+        startSessionInWorkspace(activeWorkspaceId);
+      });
+
+      var addWorkspaceBtn = document.getElementById('addWorkspaceBtn');
+      if (addWorkspaceBtn) addWorkspaceBtn.addEventListener('click', function () { createWorkspace(null); });
+
+      if (sessionSearchBtn) sessionSearchBtn.addEventListener('click', openSearch);
+      if (sessionSearchInput) sessionSearchInput.addEventListener('input', function () {
+        searchQuery = sessionSearchInput.value;
+        renderSessionList();
+      });
+      if (sessionSearchInput) sessionSearchInput.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        closeSearch();
+      });
+      if (sessionSearchClear) sessionSearchClear.addEventListener('click', closeSearch);
+      if (viewOptionsBtn) viewOptionsBtn.addEventListener('click', toggleViewOptions);
+      if (viewOptionsMenu) viewOptionsMenu.addEventListener('click', function (event) {
+        var target = event.target.closest('[data-view-group], [data-view-order], [data-view-archive]');
+        if (!target) return;
+        var group = target.getAttribute('data-view-group');
+        var order = target.getAttribute('data-view-order');
+        var archive = target.getAttribute('data-view-archive');
+        if (group) applyViewOption('group', group);
+        else if (order) applyViewOption('order', order);
+        else if (archive) applyViewOption('archive', archive);
+      });
+      document.addEventListener('click', function (event) {
+        if (!viewOptionsMenu || viewOptionsMenu.hidden) return;
+        if (viewOptionsMenu.contains(event.target) || (viewOptionsBtn && viewOptionsBtn.contains(event.target))) return;
+        closeViewOptions();
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !viewOptionsMenu || viewOptionsMenu.hidden) return;
+        closeViewOptions();
+        if (viewOptionsBtn) viewOptionsBtn.focus();
+      });
+
+      if (workspaceActionsMenu) workspaceActionsMenu.addEventListener('click', function (event) {
+        var target = event.target.closest('[data-workspace-action]');
+        if (!target || target.disabled) return;
+        var workspaceId = workspaceActionsTargetId;
+        var action = target.getAttribute('data-workspace-action');
+        closeWorkspaceActionsMenu(true);
+        if (!workspaceId) return;
+        if (action === 'new-child') createWorkspace(workspaceId);
+        else if (action === 'rename') renameWorkspace(workspaceId);
+        else if (action === 'archive-all') archiveWorkspaceSessions(workspaceId);
+        else if (action === 'delete') deleteWorkspace(workspaceId);
+      });
+      document.addEventListener('click', function (event) {
+        if (!workspaceActionsMenu || workspaceActionsMenu.hidden) return;
+        if (workspaceActionsMenu.contains(event.target)) return;
+        if (workspaceActionsTrigger && workspaceActionsTrigger.contains(event.target)) return;
+        closeWorkspaceActionsMenu(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (!workspaceActionsMenu || workspaceActionsMenu.hidden) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeWorkspaceActionsMenu(true);
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+        var items = getWorkspaceActionMenuItems();
+        if (!items.length) return;
+        var index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown') index = index < 0 ? 0 : (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') index = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') index = 0;
+        else index = items.length - 1;
+        event.preventDefault();
+        items[index].focus();
+      });
+      document.addEventListener('focusin', function (event) {
+        if (!workspaceActionsMenu || workspaceActionsMenu.hidden) return;
+        if (workspaceActionsMenu.contains(event.target)) return;
+        if (event.target === workspaceActionsTrigger) return;
+        closeWorkspaceActionsMenu(false);
+      });
+
+      if (sessionActionsMenu) sessionActionsMenu.addEventListener('click', function (event) {
+        var target = event.target.closest('[data-session-action]');
+        if (!target || target.disabled || target.hidden) return;
+        var conversationId = sessionActionsTargetId;
+        var action = target.getAttribute('data-session-action');
+        closeSessionActionsMenu(true);
+        if (!conversationId) return;
+        if (action === 'pin') toggleConversationPin(conversationId);
+        else if (action === 'rename') renameConversation(conversationId);
+        else if (action === 'read') toggleConversationUnread(conversationId);
+        else if (action === 'fork') forkConversation(conversationId);
+        else if (action === 'copy-id') copyConversationId(conversationId);
+        else if (action === 'export') exportConversationLog(conversationId);
+        else if (action === 'archive') toggleArchived(conversationId);
+        else if (action === 'delete') deleteConversation(conversationId);
+      });
+      document.addEventListener('click', function (event) {
+        if (!sessionActionsMenu || sessionActionsMenu.hidden) return;
+        if (sessionActionsMenu.contains(event.target)) return;
+        if (sessionActionsTrigger && sessionActionsTrigger.contains(event.target)) return;
+        closeSessionActionsMenu(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (!sessionActionsMenu || sessionActionsMenu.hidden) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeSessionActionsMenu(true);
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+        var items = getSessionActionMenuItems();
+        if (!items.length) return;
+        var index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown') index = index < 0 ? 0 : (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') index = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') index = 0;
+        else index = items.length - 1;
+        event.preventDefault();
+        items[index].focus();
+      });
+      document.addEventListener('focusin', function (event) {
+        if (!sessionActionsMenu || sessionActionsMenu.hidden) return;
+        if (sessionActionsMenu.contains(event.target)) return;
+        if (event.target === sessionActionsTrigger) return;
+        closeSessionActionsMenu(false);
+      });
+      if (sessionList) sessionList.addEventListener('scroll', function () {
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+      }, { passive: true });
+      window.addEventListener('resize', function () {
+        closeWorkspaceActionsMenu(false);
+        closeSessionActionsMenu(false);
+      });
+
+      input.addEventListener('input', function () {
+        resizeInput();
+        syncSendState();
+      });
+
+      input.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+        if (event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        form.requestSubmit();
+      });
+
+      sendBtn.addEventListener('mousedown', function (event) { event.preventDefault(); });
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        if (chat.busy) return;
+        var text = input.value.trim();
+        if (!text) return;
+        if (!assistantTemplate || !thread) {
+          showToast('对话界面尚未就绪，请刷新后重试。');
+          return;
+        }
+        closeModelPicker(false);
+        closeWorkspacePicker(false);
+        var now = Date.now();
+        var conversation = getActiveConversation();
+        if (!conversation) {
+          conversation = {
+            id: newId('c'),
+            workspaceId: activeWorkspaceId,
+            title: makeTitle(text),
+            createdAt: now,
+            updatedAt: now,
+            archived: false,
+            pinned: false,
+            unread: false,
+            events: [],
+            messages: []
+          };
+          conversations.unshift(conversation);
+          chat.activeId = conversation.id;
+          if (viewOptions.archivedFilter === 'only') viewOptions.archivedFilter = 'default';
+        }
+        activeWorkspaceId = conversation.workspaceId;
+        conversation.unread = false;
+        conversation.updatedAt = now;
+        syncTrajectoryConversation(conversation);
+        if (activeSessionView !== 'chat') {
+          activeSessionView = 'chat';
+          applyConversationView();
+        } else {
+          syncSessionTabsState();
+        }
+        var turnNumber = nextConversationTurn(conversation);
+        var previousPrompt = null;
+        conversation.events.forEach(function (event) {
+          if (event.type === 'system/message' && typeof event.data.text === 'string') previousPrompt = event.data.text;
+        });
+        var priorRequestMessages = conversation.messages.filter(function (message) {
+          return !message.error && (message.role === 'user' || message.role === 'assistant');
+        }).map(function (message) {
+          return { role: message.role, content: message.content };
+        });
+        var requestConfig = {
+          model: getAiModel(aiPreferences.model) ? aiPreferences.model : DEFAULT_AI_MODEL,
+          reasoningEffort: getAiEffort(aiPreferences.reasoningEffort) ? aiPreferences.reasoningEffort : DEFAULT_AI_REASONING_EFFORT
+        };
+        appendConversationEvent(conversation, 'turn/start', { turn: turnNumber, timed: true }, now);
+        appendConversationEvent(conversation, 'request/config', {
+          turn: turnNumber,
+          model: requestConfig.model,
+          reasoningEffort: requestConfig.reasoningEffort
+        }, now);
+        var injectedPrompt = null;
+        if (previousPrompt !== AI_SYSTEM_PROMPT) {
+          appendConversationEvent(conversation, 'system/message', { turn: turnNumber, text: AI_SYSTEM_PROMPT }, now);
+          injectedPrompt = { text: AI_SYSTEM_PROMPT, update: previousPrompt !== null };
+        }
+        var injectedContext = { source: 'history', count: priorRequestMessages.length };
+        appendConversationEvent(conversation, 'context/inject', {
+          turn: turnNumber,
+          source: injectedContext.source,
+          count: injectedContext.count
+        }, now);
+        appendConversationEvent(conversation, 'user/message', { content: text }, now);
+        input.value = '';
+        resizeInput();
+        chat.generation += 1;
+        var turn = createAssistantTurn();
+        turn.turnNumber = turnNumber;
+        turn.element.querySelector('.assistant-model').textContent = requestConfig.model;
+        renderAssistantInjections(turn.element, injectedPrompt, injectedContext, formatHistoryContext(priorRequestMessages));
+        thread.appendChild(createUserTurn(text, now));
+        thread.appendChild(turn.element);
+        chat.busy = true;
+        chat.turn = turn;
+        syncTrajectoryConversation(conversation);
+        setView('chat', conversation.title || '新会话');
+        updateWorkspaceContext();
+        renderComposerStats();
+        saveHistoryState();
+        renderSessionList();
+        syncSendState();
+        scrollToBottom();
+        requestAnimationFrame(scrollToBottom);
+        var requestMessages = [{ role: 'system', content: AI_SYSTEM_PROMPT }].concat(priorRequestMessages, [
+          { role: 'user', content: text }
+        ]);
+        startResponse(requestMessages, turn, conversation, requestConfig);
+      });
+
+      var themeToggle = document.getElementById('themeToggle');
+      function applyThemePreference(dark) {
+        var root = document.documentElement;
+        root.setAttribute('data-theme', dark ? 'dark' : 'light');
+        if (dark) document.body.setAttribute('data-ds-dark-theme', ''); else document.body.removeAttribute('data-ds-dark-theme');
+        themeToggle.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题');
+        themeToggle.title = dark ? '切换到浅色主题' : '切换到深色主题';
+      }
+      applyThemePreference(aiPreferences.theme === 'dark');
+      themeToggle.addEventListener('click', function () {
+        var dark = document.documentElement.getAttribute('data-theme') !== 'dark';
+        applyThemePreference(dark);
+        aiPreferences.theme = dark ? 'dark' : 'light';
+        saveAiPreferences();
+      });
+
+      var sideToggles = Array.prototype.slice.call(document.querySelectorAll('[data-sidebar-toggle]'));
+      var backdrop = document.getElementById('sidebarBackdrop');
+      var smallScreen = window.matchMedia('(max-width: 860px)');
+
+      function closeMobileSidebar() {
+        if (smallScreen.matches) document.body.classList.remove('sidebar-open');
+      }
+      function syncSidebarLabels() {
+        var collapsed = document.body.classList.contains('sidebar-collapsed');
+        sideToggles.forEach(function (btn) {
+          var label = smallScreen.matches ? '收起侧边栏' : (collapsed ? '展开侧边栏' : '收起侧边栏');
+          btn.title = label; btn.setAttribute('aria-label', label);
+        });
+      }
+      if (!smallScreen.matches && aiPreferences.sidebarCollapsed) document.body.classList.add('sidebar-collapsed');
+      syncSidebarLabels();
+      sideToggles.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (smallScreen.matches) {
+            document.body.classList.toggle('sidebar-open');
+          } else {
+            aiPreferences.sidebarCollapsed = document.body.classList.toggle('sidebar-collapsed');
+            saveAiPreferences();
+            syncSidebarLabels();
+          }
+        });
+      });
+      backdrop.addEventListener('click', closeMobileSidebar);
+      smallScreen.addEventListener('change', function () {
+        document.body.classList.remove('sidebar-open');
+        document.body.classList.toggle('sidebar-collapsed', !smallScreen.matches && aiPreferences.sidebarCollapsed);
+        syncSidebarLabels();
+      });
+      initSidebarWidthControls();
+      initConversationWidthControls();
+
+      async function restoreHistoryFromStorage() {
+        var loaded = await loadHistoryStateForBoot();
+        var storedHistory = loaded.state;
+        workspaces = storedHistory.workspaces;
+        conversations = storedHistory.conversations;
+        activeWorkspaceId = storedHistory.activeWorkspaceId;
+        chat.activeId = storedHistory.activeConversationId;
+        viewOptions = storedHistory.view || viewOptions;
+
+        if (loaded.migrateToIndexedDB) {
+          var migrated = false;
+          try {
+            await writeHistoryDatabaseRecord(historyDatabase, buildHistoryStorageRecord());
+            migrated = true;
+          } catch (error) {
+            migrated = false;
+          }
+          if (migrated) {
+            // IndexedDB 已是主存储；迁移成功后清掉 localStorage 里的历史源，避免长期占用配额和读到旧副本。
+            removeAllLocalHistoryRecords();
+          } else {
+            // 业务库打开成功但首次写入失败：立即退回 localStorage，当前完整状态不丢。
+            var fallbackSaved = fallbackHistoryStorageToLocalStorage();
+            if (fallbackSaved && storedHistory.migrationKey) removeLegacyLocalHistoryRecords();
+          }
+        } else if (historyStorageBackend === 'localstorage' && storedHistory.migrationKey) {
+          if (saveHistoryState()) removeLegacyLocalHistoryRecords();
+        }
+
+        renderViewOptionsMenu();
+        renderSessionList();
+        updateWorkspaceContext();
+        var restoredConversation = getActiveConversation();
+        if (restoredConversation) renderConversation(restoredConversation);
+        else showWelcome();
+        resizeInput();
+        updateModelPickerTrigger();
+        syncSendState();
+        scheduleMessageClockRefresh();
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) refreshMessageClocks();
+        });
+      }
+      restoreHistoryFromStorage();
+    })();
+
+/* 题库同款数学背景：从题库 app.js 的 renderBgFormulas / initMathScene 迁移，
+   暗色判断改为读取 AI 页面的 html[data-theme="dark"]。 */
+
+    (function () {
+      'use strict';
+      function renderBackgroundFormulas() {
+        if (!window.katex || typeof window.katex.renderToString !== 'function') return;
+        var nodes = document.querySelectorAll('.bg-formula[data-tex]');
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el.getAttribute('data-rendered') === '1') continue;
+          try {
+            var display = el.getAttribute('data-display') !== 'false';
+            el.innerHTML = window.katex.renderToString(el.getAttribute('data-tex'), {
+              displayMode: display, throwOnError: false, strict: 'ignore'
+            });
+            el.setAttribute('data-rendered', '1');
+          } catch (e) {}
+        }
+      }
+      renderBackgroundFormulas();
+
+      var cv = document.getElementById('curve-canvas');
+      if (!cv || !cv.getContext) return;
+      var ctx = cv.getContext('2d');
+      if (!ctx) return;
+      var W = 0, H = 0, dpr = 1, colors = null, lastDark = null;
+      var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      var driftEls = Array.prototype.slice.call(document.querySelectorAll('.bg-formula'));
+      var driftData = driftEls.map(function (el, i) {
+        return {
+          el: el,
+          rot: parseFloat(getComputedStyle(el).getPropertyValue('--rot')) || 0,
+          phase: i * 1.37 + 0.6,
+          speed: 0.36 + 0.05 * Math.sin(i * 1.9 + 0.5),
+          ax: 4.6 + 2.6 * Math.sin(i * 1.31 + 0.4),
+          ay: 7.6 + 3.4 * Math.sin(i * 1.71 + 1.2),
+          tilt: 1.4 + 0.5 * Math.sin(i * 0.9 + 0.2),
+          last: ''
+        };
+      });
+      function isDark() { return document.documentElement.getAttribute('data-theme') === 'dark'; }
+      function driftFormulas(t) {
+        for (var i = 0; i < driftData.length; i++) {
+          var d = driftData[i];
+          var fx = d.ax * Math.sin(t * d.speed * 0.63 + d.phase * 1.4);
+          var fy = d.ay * (0.72 * Math.sin(t * d.speed + d.phase) + 0.28 * Math.sin(2.1 * t * d.speed - d.phase * 0.7));
+          var ft = d.tilt * Math.cos(t * d.speed + d.phase);
+          var tf = 'translate3d(' + fx.toFixed(2) + 'px,' + fy.toFixed(2) + 'px,0) rotate(' + (d.rot + ft).toFixed(2) + 'deg)';
+          if (tf !== d.last) { d.el.style.transform = tf; d.last = tf; }
+        }
+      }
+      function readColors() {
+        var cs = getComputedStyle(document.documentElement);
+        function g(n) { return cs.getPropertyValue(n).trim(); }
+        colors = { a: g('--curve-a'), b: g('--curve-b'), c: g('--curve-c'), dot: g('--curve-dot') };
+        lastDark = isDark();
+      }
+      function resize() {
+        W = Math.max(1, window.innerWidth); H = Math.max(1, window.innerHeight);
+        dpr = Math.min(1, 1600 / Math.max(W, H));
+        cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+        cv.style.width = W + 'px'; cv.style.height = H + 'px';
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      }
+      function draw(t) {
+        if (!colors) readColors();
+        if (lastDark !== isDark()) readColors();
+        var narrow = W < 700;
+        var dark = lastDark;
+        ctx.clearRect(0, 0, W, H);
+        var unit = Math.min(W, H);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        var N = narrow ? 10 : 15;
+        var top = H * 0.035, bottom = H * 0.965;
+        var step = Math.max(5, W / 240);
+        var accentIndex = Math.floor(N * 0.68);
+        var strength = dark ? 1.12 : 1;
+        for (var i = 0; i < N; i++) {
+          var u = N > 1 ? i / (N - 1) : 0.5;
+          var yBase = top + u * (bottom - top);
+          var env = 0.52 + 0.48 * Math.sin(Math.PI * u);
+          var amp = unit * (narrow ? 0.042 : 0.047) * env;
+          var k = 0.0105 + 0.0022 * Math.sin(i * 1.37);
+          var omega = 0.16 + 0.05 * Math.sin(i * 1.77 + 0.5);
+          var phase = i * 0.69 + 0.4 * Math.sin(i * 0.8);
+          var isAccent = i === accentIndex;
+          var alpha = (0.082 + 0.105 * env) * strength * (isAccent ? 0.92 : 1);
+          ctx.globalAlpha = Math.max(0.04, Math.min(0.27, alpha));
+          ctx.strokeStyle = isAccent ? colors.b : colors.a;
+          ctx.lineWidth = isAccent ? 1.15 : 1;
+          ctx.beginPath();
+          for (var x = -step; x <= W + step; x += step) {
+            var y = yBase + amp * Math.sin(k * x + phase - omega * t) +
+              amp * 0.36 * Math.sin(2.1 * k * x - phase * 0.7 + omega * 0.6 * t);
+            if (x === -step) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        if (!reduce) driftFormulas(t);
+      }
+      var raf = 0, start = 0, last = 0;
+      function frame(ts) {
+        if (!start) start = ts;
+        if (ts - last >= 48) {
+          draw((ts - start) / 1000);
+          last = ts;
+        }
+        raf = requestAnimationFrame(frame);
+      }
+      function redraw() {
+        readColors();
+        draw(start ? (performance.now() - start) / 1000 : 0);
+      }
+      resize(); readColors(); draw(0);
+      var themeToggle = document.getElementById('themeToggle');
+      if (themeToggle) themeToggle.addEventListener('click', redraw);
+      window.addEventListener('resize', function () { resize(); redraw(); });
+      if (!reduce) raf = requestAnimationFrame(frame);
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        } else if (!reduce && !raf) {
+          last = 0; raf = requestAnimationFrame(frame);
+        }
+      });
+    })();

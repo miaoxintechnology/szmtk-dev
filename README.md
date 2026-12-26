@@ -8,18 +8,22 @@
 index.html                    页面骨架
 style.css                     样式
 app.js                        交互逻辑
-ai.html                       数之谜题库AI Agent（DSH 风格，已接入 DeepSeek 代理；会话历史存 localStorage）
+agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v4 session log，可导出）
+ai.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
+ai.js                         AI 页面脚本（模型选择、思考滑条、对话、轨迹、偏好、背景动画）
 image-viewer.css              新版图片查看器样式
 js/
   ai-client.js                AI 代理客户端（ES Module，固定走 OpenAI 兼容格式）
-  content.js                  内容加载、CDN 回退、进度统计、持久缓存
+  content.js                  内容加载、CDN 回退、进度统计、IndexedDB + Cache Storage 持久缓存
   image-viewer.js             新版图片查看器（缩放、平移、缩略图）
   markdown.js                 共享 Markdown / KaTeX 渲染器（题库与 AI）
   url-state.js                URL 视图状态编解码
 favicon.ico                   站点图标
 favicon.svg                   备用站点图标
 vendor/
+  dsh-codex-effort-slider/    DSH Codex 式思考强度滑条的改编来源（MIT，许可证见目录内 LICENSE）
   katex/                      KaTeX 公式引擎及字体
+  lz-string/                  lz-string 1.5.0（MIT），仅用于解码旧 v3 压缩日志并迁移到可读的 v4
   markdown-it/                Markdown 渲染器
 fonts/
   noto-sans-sc-chinese-simplified-400-normal.woff2

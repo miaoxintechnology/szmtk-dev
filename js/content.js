@@ -21,6 +21,65 @@
   var CACHE_NAME = 'zhibank-content-v1';
   var CACHE_META_KEY = 'zhibank_content_cache_meta';
   var BUST_KEY = 'zhibank_content_bust';
+  var CONTENT_IDB_NAME = 'zhibank-content';
+  var CONTENT_IDB_VERSION = 1;
+  var CONTENT_IDB_STORE = 'files';
+  var contentIdbProbe = null;
+  var contentDatabase = null;
+  var contentDatabasePromise = null;
+
+  // 与 AI 历史相同的 IndexedDB 可用性探测（来自用户提供的探测代码）。
+  // 随机库只试开一次；成功立即关闭并删除，不碰业务缓存库。
+  function checkIndexedDBUsable(timeout = 3000) {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || !window.indexedDB) {
+        return resolve({ supported: false, reason: 'no-indexedDB-object' });
+      }
+
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+
+      // 超时保护：某些环境 open 既不成功也不报错
+      const timer = setTimeout(() => {
+        done({ supported: false, reason: 'timeout' });
+      }, timeout);
+
+      let request;
+      try {
+        // 用一个随机库名，避免和业务库冲突
+        const dbName = `__idb_probe_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        request = window.indexedDB.open(dbName, 1);
+      } catch (e) {
+        clearTimeout(timer);
+        return done({ supported: false, reason: 'open-threw', error: e });
+      }
+
+      request.onerror = () => {
+        clearTimeout(timer);
+        done({ supported: false, reason: 'open-error', error: request.error });
+      };
+
+      request.onblocked = () => {
+        clearTimeout(timer);
+        done({ supported: false, reason: 'blocked' });
+      };
+
+      request.onsuccess = () => {
+        clearTimeout(timer);
+        const db = request.result;
+        // 清理探测库，避免遗留
+        try {
+          db.close();
+          window.indexedDB.deleteDatabase(db.name);
+        } catch (_) {}
+        done({ supported: true, reason: 'ok' });
+      };
+    });
+  }
 
   function configure(opts) {
     if (opts && opts.version) VERSION = String(opts.version);
@@ -180,15 +239,146 @@
     return Math.min(99, Math.max(1, Math.ceil(remaining / speed)));
   }
 
-  /* ============ 浏览器持久缓存（Cache Storage） ============ */
+  /* ============ 浏览器持久缓存（IndexedDB 优先，Cache Storage 兜底） ============ */
   function canCache() { return typeof caches !== 'undefined' && caches && typeof caches.open === 'function'; }
   function cacheKey(rel) { return location.origin + '/__zibank_content_cache__/' + encodeURIComponent(rel); }
-  function cacheGet(rel) {
+
+  function canContentIndexedDb() {
+    return typeof window !== 'undefined' && !!window.indexedDB && typeof window.indexedDB.open === 'function';
+  }
+  function contentIndexedDbAvailable() {
+    if (!contentIdbProbe) {
+      contentIdbProbe = canContentIndexedDb()
+        ? checkIndexedDBUsable(3000).then(function (result) { return !!(result && result.supported); }, function () { return false; })
+        : Promise.resolve(false);
+    }
+    return contentIdbProbe;
+  }
+  function openContentDatabase() {
+    if (contentDatabase) return Promise.resolve(contentDatabase);
+    if (contentDatabasePromise) return contentDatabasePromise;
+    contentDatabasePromise = contentIndexedDbAvailable().then(function (supported) {
+      if (!supported) throw new Error('IndexedDB unavailable');
+      return new Promise(function (resolve, reject) {
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          reject(new Error('IndexedDB content open timeout'));
+        }, 3000);
+        var request;
+        try {
+          request = window.indexedDB.open(CONTENT_IDB_NAME, CONTENT_IDB_VERSION);
+        } catch (error) {
+          clearTimeout(timer);
+          reject(error);
+          return;
+        }
+        request.onupgradeneeded = function () {
+          var db = request.result;
+          if (!db.objectStoreNames.contains(CONTENT_IDB_STORE)) db.createObjectStore(CONTENT_IDB_STORE);
+        };
+        request.onerror = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(request.error || new Error('IndexedDB content open failed'));
+        };
+        request.onblocked = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('IndexedDB content open blocked'));
+        };
+        request.onsuccess = function () {
+          if (settled) {
+            try { request.result.close(); } catch (error) {}
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          var db = request.result;
+          db.onversionchange = function () {
+            try { db.close(); } catch (error) {}
+            if (contentDatabase === db) {
+              contentDatabase = null;
+              contentDatabasePromise = null;
+            }
+          };
+          resolve(db);
+        };
+      });
+    }).then(function (db) {
+      contentDatabase = db;
+      return db;
+    }, function (error) {
+      contentDatabasePromise = null;
+      throw error;
+    });
+    return contentDatabasePromise;
+  }
+  function contentStoreRequest(mode, operation) {
+    return openContentDatabase().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var transaction, request;
+        try {
+          transaction = db.transaction(CONTENT_IDB_STORE, mode);
+          request = operation(transaction.objectStore(CONTENT_IDB_STORE));
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        var value;
+        var finished = false;
+        function fail(error) {
+          if (finished) return;
+          finished = true;
+          reject(error);
+        }
+        request.onsuccess = function () { value = request.result; };
+        request.onerror = function () { fail(request.error || new Error('IndexedDB content request failed')); };
+        transaction.oncomplete = function () {
+          if (finished) return;
+          finished = true;
+          resolve(value);
+        };
+        transaction.onerror = function () { fail(transaction.error || request.error || new Error('IndexedDB content transaction failed')); };
+        transaction.onabort = function () { fail(transaction.error || new Error('IndexedDB content transaction aborted')); };
+      });
+    });
+  }
+  function contentCacheGeneration() {
+    var meta = metaGet();
+    if (!meta || !meta.hash) return '';
+    return String(meta.version || '') + '|' + String(meta.hash);
+  }
+  function indexedDbCacheGet(rel) {
+    var generation = contentCacheGeneration();
+    if (!generation) return Promise.resolve(null);
+    return contentStoreRequest('readonly', function (store) { return store.get(rel); }).then(function (record) {
+      if (!record || record.generation !== generation || !Object.prototype.hasOwnProperty.call(record, 'data')) return null;
+      return record.data === undefined ? null : record.data;
+    }).catch(function () { return null; });
+  }
+  function indexedDbCachePut(rel, data) {
+    var generation = contentCacheGeneration();
+    if (!generation) return Promise.resolve(false);
+    var record = { generation: generation, savedAt: Date.now(), data: data };
+    return contentStoreRequest('readwrite', function (store) { return store.put(record, rel); })
+      .then(function () { return true; }, function () { return false; });
+  }
+  function indexedDbCacheClear() {
+    if (!canContentIndexedDb()) return Promise.resolve(false);
+    return contentStoreRequest('readwrite', function (store) { return store.clear(); })
+      .then(function () { return true; }, function () { return false; });
+  }
+
+  function cacheStorageGet(rel) {
     if (!canCache()) return Promise.resolve(null);
     return caches.open(CACHE_NAME).then(function (cache) { return cache.match(cacheKey(rel)); })
       .then(function (r) { return r ? r.json() : null; }).catch(function () { return null; });
   }
-  function cachePut(rel, data) {
+  function cacheStoragePut(rel, data) {
     if (!canCache()) return Promise.resolve();
     var text;
     try { text = JSON.stringify(data); } catch (e) { return Promise.resolve(); }
@@ -196,10 +386,33 @@
       return cache.put(cacheKey(rel), new Response(text, { headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
     }).catch(function () {});
   }
-  function hasCached(rel) {
+  function cacheStorageHas(rel) {
     if (!canCache()) return Promise.resolve(false);
     return caches.open(CACHE_NAME).then(function (cache) { return cache.match(cacheKey(rel)); })
       .then(function (r) { return !!r; }).catch(function () { return false; });
+  }
+  function cacheGet(rel) {
+    // IndexedDB 直接返回结构化对象，免去 Cache Storage 的 Response/文本/JSON 往返。
+    return indexedDbCacheGet(rel).then(function (cached) {
+      if (cached !== null && cached !== undefined) return cached;
+      return cacheStorageGet(rel).then(function (legacyCached) {
+        // 旧版本只写入 Cache Storage 的内容，首次命中时回填到 IndexedDB，后续启动直接走快速副本。
+        if (legacyCached !== null && legacyCached !== undefined) indexedDbCachePut(rel, legacyCached);
+        return legacyCached;
+      });
+    });
+  }
+  function cachePut(rel, data) {
+    // 双写是为了 IndexedDB 写入失败/配额不足时仍能从 Cache Storage 拿回；读取优先 IndexedDB。
+    return Promise.all([cacheStoragePut(rel, data), indexedDbCachePut(rel, data)]).then(function () {});
+  }
+  function hasCached(rel) {
+    return cacheStorageHas(rel).then(function (hit) {
+      if (hit) return true;
+      return indexedDbCacheGet(rel).then(function (cached) {
+        return cached !== null && cached !== undefined;
+      });
+    });
   }
   function metaGet() { try { return JSON.parse(storageGet('localStorage', CACHE_META_KEY) || 'null'); } catch (e) { return null; } }
   function metaSet(meta) { storageSet('localStorage', CACHE_META_KEY, JSON.stringify(meta)); }
@@ -210,15 +423,20 @@
   }
   function deleteOwnCache() {
     storageRemove('localStorage', CACHE_META_KEY);
-    if (!canCache() || typeof caches.delete !== 'function') return Promise.resolve();
-    return caches.delete(CACHE_NAME).catch(function () {});
+    var cacheClear = (!canCache() || typeof caches.delete !== 'function')
+      ? Promise.resolve()
+      : caches.delete(CACHE_NAME).catch(function () {});
+    // 清单版本/哈希变化就是新的内容代际；旧代际的 IndexedDB 副本与 Cache Storage 一起清掉。
+    return Promise.all([cacheClear, indexedDbCacheClear()]).then(function () {});
   }
   function clearAllCaches() {
     storageRemove('localStorage', CACHE_META_KEY);
     PINNED_VERSION = ''; CONTENT_ACTIVE_INDEX = 0;
-    if (!canCache()) return Promise.resolve();
-    if (typeof caches.keys !== 'function') return typeof caches.delete === 'function' ? caches.delete(CACHE_NAME).catch(function () {}) : Promise.resolve();
-    return caches.keys().then(function (keys) { return Promise.all(keys.map(function (k) { return caches.delete(k); })); }).catch(function () {});
+    var cacheClear;
+    if (!canCache()) cacheClear = Promise.resolve();
+    else if (typeof caches.keys !== 'function') cacheClear = typeof caches.delete === 'function' ? caches.delete(CACHE_NAME).catch(function () {}) : Promise.resolve();
+    else cacheClear = caches.keys().then(function (keys) { return Promise.all(keys.map(function (k) { return caches.delete(k); })); }).catch(function () {});
+    return Promise.all([cacheClear, indexedDbCacheClear()]).then(function () {});
   }
   function commitManifest(raw, responseVersion) {
     var fp = fingerprint(raw), meta = metaGet();
@@ -377,6 +595,7 @@
     hasCached: hasCached,
     clearAllCaches: clearAllCaches,
     clearContentCacheToken: clearContentCacheToken,
+    checkIndexedDBUsable: checkIndexedDBUsable,
     getVersion: function () { return VERSION; },
     getPinnedVersion: function () { return PINNED_VERSION; },
     baseList: function () { return pinnedBases(); }

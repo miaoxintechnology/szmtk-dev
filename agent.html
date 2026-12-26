@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>数之谜题库AI Agent</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <!-- AI 页面样式（含从 DSH 源码提取的主题 token） -->
+  <link rel="stylesheet" href="ai.css?v=0.9.0">
+  <!-- AI 回复与题库共用同一份 Markdown + KaTeX 渲染器（js/markdown.js） -->
+  <link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.19.1">
+  <script src="vendor/lz-string/lz-string.min.js?v=1.5.0"></script>
+  <script src="vendor/markdown-it/markdown-it.min.js?v=15.1.1"></script>
+  <script src="vendor/katex/katex.min.js?v=0.19.1"></script>
+  <script src="js/markdown.js?v=0.9.0"></script>
+</head>
+<body>
+<div id="math-bg" aria-hidden="true">
+  <canvas id="curve-canvas"></canvas>
+  <div class="bg-formula f-euler" data-tex="e^{i\pi}+1=0"></div>
+  <div class="bg-formula f-pyth" data-tex="\sin^{2}\theta+\cos^{2}\theta=1" data-display="false"></div>
+  <div class="bg-formula f-taylor" data-tex="e^{x}=\sum_{n=0}^{\infty}\frac{x^{n}}{n!}"></div>
+  <div class="bg-formula f-ftc" data-tex="\int_{a}^{b} f'(x)\,dx=f(b)-f(a)"></div>
+  <div class="bg-formula f-deriv" data-tex="\frac{d}{dx}\sin x=\cos x"></div>
+  <div class="bg-formula f-gauss" data-tex="\int_{0}^{\infty} e^{-x^{2}}\,dx=\frac{\sqrt{\pi}}{2}"></div>
+  <div class="bg-formula f-wave" data-tex="y=A\sin(kx-\omega t)" data-display="false"></div>
+  <div class="bg-formula f-pde" data-tex="\frac{\partial^{2}u}{\partial t^{2}}=c^{2}\nabla^{2}u" data-display="false"></div>
+  <div class="bg-formula f-fourier" data-tex="\hat{f}(\xi)=\int_{-\infty}^{\infty} f(x)\,e^{-2\pi i x\xi}\,dx"></div>
+  <div class="bg-formula f-binomial" data-tex="(a+b)^{n}=\sum_{k=0}^{n}\binom{n}{k}a^{n-k}b^{k}"></div>
+  <div class="bg-formula f-limit" data-tex="\lim_{n\to\infty}\left(1+\frac{1}{n}\right)^{n}=e"></div>
+  <div class="bg-formula f-eulerchar" data-tex="V-E+F=2" data-display="false"></div>
+  <div class="bg-formula f-contour" data-tex="\oint_{|z|=1}\frac{dz}{z}=2\pi i"></div>
+  <div class="bg-formula f-basel" data-tex="\sum_{n=1}^{\infty}\frac{1}{n^{2}}=\frac{\pi^{2}}{6}"></div>
+</div>
+
+  <!-- 内联图标库：整页不引用外部资源 -->
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+      <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.2-4.2"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.3 8.3 0 0 1 9.8 3.5 8.3 8.3 0 1 0 20.5 14.2Z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Z"/><path d="M4 5.5A2.5 2.5 0 0 0 6.5 8H20"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h4.2l2 2.2h7.4A2.2 2.2 0 0 1 21 9.4v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8V7.2Z"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2.8c.6 5 3.2 7.6 8.2 8.2v1c-5 .6-7.6 3.2-8.2 8.2h-1c-.6-5-3.2-7.6-8.2-8.2v-1c5-.6 7.6-3.2 8.2-8.2Z"/><path d="M19 3.5v3M17.5 5h3"/></symbol>
+      <symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M8.2 14.3a6.5 6.5 0 1 1 7.6 0c-.8.6-1.3 1.6-1.3 2.7H9.5c0-1.1-.5-2.1-1.3-2.7Z"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+      <symbol id="i-document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></symbol>
+      <!-- 上下文注入：DSH IconContextInjectionOutlineRegular 的原始 16px 路径。 -->
+      <symbol id="i-context" viewBox="0 0 16 16"><path d="M5 2.5H3.5C3.23478 2.5 2.98043 2.60536 2.79289 2.79289C2.60536 2.98043 2.5 3.23478 2.5 3.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V3.5C13.5 3.23478 13.3946 2.98043 13.2071 2.79289C13.0196 2.60536 12.7652 2.5 12.5 2.5H11"/><path d="M8 0.5V7.5"/><path d="M5.5 5L8 7.5L10.5 5"/><path d="M5.5 11H10.5"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l1 5-3 3H7l3-3-1-5Z"/><path d="M12 12v8"/></symbol>
+      <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8c0 4-4 5-8 6H6"/></symbol>
+      <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+      <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3 9.5 12 4l9 5.5V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5Z"/><path d="m3 9.5 9 6 9-6"/></symbol>
+      <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h4.2l2 2.2h7.4A2.2 2.2 0 0 1 21 9.4v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8V7.2Z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h8M18 6h2M4 12h3M13 12h7M4 18h7M17 18h3"/><circle cx="15" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M9.5 12.5h5"/></symbol>
+      <symbol id="i-unarchive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M12 17v-5M9.5 14.5 12 12l2.5 2.5"/></symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.4 1.4 0 0 0 0-2L17 6a1.4 1.4 0 0 0-2 0L4.5 16.5V20Z"/><path d="m13.5 7.5 3 3"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.4 8.1-8 10-4.6-1.9-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+      <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.4 17a8.5 8.5 0 1 1 15.2 0"/><path d="m12 14 4.2-4.2"/><circle cx="12" cy="14" r="1.4"/></symbol>
+      <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <aside class="sidebar" aria-label="会话侧栏">
+      <div class="sidebar-topstrip">
+    <a class="brand-row" href="agent.html" aria-label="数之谜题库AI Agent" aria-current="page">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path fill="currentColor" d="M3.2 9.9c4.3-2 8.4-1.6 12 1.4v14.5c-3.6-2.5-7.7-2.9-12-1.4V9.9Z"/><path fill="currentColor" d="M28.8 9.9c-4.3-2-8.4-1.6-12 1.4v14.5c3.6-2.5 7.7-2.9 12-1.4V9.9Z"/></svg></span>
+          <span class="brand-name">数之谜题库AI Agent</span>
+        </a>
+        <button class="icon-btn" type="button" data-sidebar-toggle aria-label="收起侧边栏" title="收起侧边栏">
+          <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
+        </button>
+      </div>
+
+      <button class="new-chat" id="newChatBtn" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+        <span>新会话</span>
+      </button>
+
+      <div class="workspace-head" id="workspaceHead">
+        <span id="workspaceSectionLabel">工作区</span>
+        <span class="workspace-head-actions">
+          <button class="icon-btn" id="sessionSearchBtn" type="button" aria-label="搜索会话" title="搜索会话" aria-expanded="false">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          </button>
+          <button class="icon-btn" id="viewOptionsBtn" type="button" aria-label="视图选项" title="视图选项" aria-expanded="false" aria-controls="viewOptionsMenu">
+            <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>
+          </button>
+          <button class="icon-btn" id="addWorkspaceBtn" type="button" aria-label="添加工作区" title="添加工作区">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+          </button>
+        </span>
+        <div class="view-options-menu" id="viewOptionsMenu" role="menu" aria-label="视图选项" hidden>
+          <div class="view-options-label">分组方式</div>
+          <button type="button" role="menuitemradio" aria-checked="true" data-view-group="workspace"><span>按工作区</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-view-group="workspace-tree"><span>按工作区树</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-view-group="flat"><span>单列表</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <div class="view-options-separator" role="separator"></div>
+          <div class="view-options-label">排序方式</div>
+          <button type="button" role="menuitemradio" aria-checked="true" data-view-order="updated"><span>最近更新</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-view-order="manual"><span>手动排序</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <div class="view-options-separator" role="separator"></div>
+          <div class="view-options-label">筛选会话</div>
+          <button type="button" role="menuitemradio" aria-checked="true" data-view-archive="default"><span>隐藏已归档</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-view-archive="show"><span>全部对话（显示已归档）</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-view-archive="only"><span>仅显示已归档</span><span class="view-option-check" aria-hidden="true">✓</span></button>
+        </div>
+      </div>
+      <div class="workspace-search" id="workspaceSearch" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="sessionSearchInput" type="text" placeholder="搜索会话" aria-label="搜索会话" autocomplete="off" maxlength="200">
+        <button class="workspace-search-clear" id="sessionSearchClear" type="button" aria-label="清除搜索" title="清除搜索">×</button>
+      </div>
+      <div class="session-list" role="tree" aria-label="会话">
+      </div>
+
+    </aside>
+
+    <div class="sidebar-resize-handle" id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="拖动调整侧边栏宽度" aria-valuemin="264" aria-valuemax="520" aria-valuenow="280" tabindex="0"></div>
+    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+
+    <main class="main" id="main" data-view="welcome">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn" id="sidebarToggle" type="button" data-sidebar-toggle aria-label="收起侧边栏" title="收起侧边栏">
+            <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
+          </button>
+          <span class="topbar-title" id="topbarTitle">新会话</span>
+        </div>
+        <div class="topbar-right">
+          <button class="icon-btn conversation-more-btn" id="conversationMoreBtn" type="button" aria-label="当前会话操作" title="当前会话操作" aria-haspopup="menu" aria-expanded="false" aria-controls="conversationMoreMenu">
+            <svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+          </button>
+          <button class="icon-btn theme-toggle" id="themeToggle" type="button" aria-label="切换到深色主题" title="切换到深色主题">
+            <svg class="icon icon-sm moon" aria-hidden="true"><use href="#i-moon"/></svg>
+            <svg class="icon icon-sm sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          </button>
+          <a class="back-to-bank" href="index.html" aria-label="返回题库" title="返回题库">
+            <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>
+            <span>返回题库</span>
+          </a>
+        </div>
+      </header>
+      <div class="session-tabs" role="tablist" aria-label="会话视图">
+        <button class="session-tab active" id="tabChat" type="button" role="tab" data-view-tab="chat" aria-selected="true" aria-controls="thread">对话</button>
+        <button class="session-tab" id="tabTrajectory" type="button" role="tab" data-view-tab="trajectory" aria-selected="false" aria-controls="trajectoryView">轨迹</button>
+      </div>
+
+      <div class="conversation-shell">
+        <div class="conversation-width-handle" data-width-handle="left" data-side="left" role="separator" aria-orientation="vertical" aria-label="拖动调整对话宽度"></div>
+        <div class="conversation-width-handle" data-width-handle="right" data-side="right" role="separator" aria-orientation="vertical" aria-label="拖动调整对话宽度"></div>
+        <div class="conversation-scroll">
+          <section class="hero" aria-label="欢迎">
+            <h1 class="hero-title">
+              <span class="hero-fish" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path fill="currentColor" d="M3.2 9.9c4.3-2 8.4-1.6 12 1.4v14.5c-3.6-2.5-7.7-2.9-12-1.4V9.9Z"/><path fill="currentColor" d="M28.8 9.9c-4.3-2-8.4-1.6-12 1.4v14.5c3.6-2.5 7.7-2.9 12-1.4V9.9Z"/></svg></span>
+              <span class="hero-title-group">从一个问题开始</span>
+            </h1>
+          </section>
+
+          <section class="thread" id="thread" aria-label="对话">
+            <div class="user-turn">
+              <div class="user-bubble">帮我快速梳理一下这个项目的整体结构，重点看前端和核心包。</div>
+            </div>
+
+            <article class="assistant-turn">
+              <div class="assistant-header">
+                <span class="assistant-mark" aria-hidden="true"><svg viewBox="0 0 23.16 17.04" fill="none" aria-hidden="true"><path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="currentColor"/></svg></span>
+                <span>DeepSeek</span>
+                <span class="assistant-model">deepseek-flash</span>
+              </div>
+              <div class="assistant-process">
+                <div class="assistant-process-detail">
+                  <button class="reasoning-row" type="button" aria-expanded="false" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#i-lightbulb"/></svg>
+                    <span class="reasoning-label"></span>
+                    <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                  </button>
+                  <div class="reasoning-body" hidden></div>
+                  <div class="turn-retry-status" role="status" aria-live="polite" hidden></div>
+                </div>
+              </div>
+              <div class="assistant-body"></div>
+            </article>
+          </section>
+          <section class="trajectory-view" id="trajectoryView" aria-label="轨迹" hidden></section>
+        </div>
+
+        <footer class="composer-host">
+          <div class="context-row">
+            <button class="context-trigger" id="workspacePickerBtn" type="button" aria-label="选择工作区" aria-haspopup="menu" aria-expanded="false" aria-controls="workspacePickerMenu">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+              <span class="context-title">选择工作区</span>
+              <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </button>
+          </div>
+
+          <form class="composer-card" id="composerForm" autocomplete="off">
+            <textarea class="composer-input" id="composerInput" rows="2" placeholder="发消息开始对话" aria-label="给 DeepSeek 发消息"></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-trailing">
+                <button class="chip-btn model-chip" id="modelPickerBtn" type="button" aria-label="选择模型和思考强度" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="model-name">DeepSeek-V4.1-Flash</span>
+                  <span class="reasoning-level">High</span>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <button class="send-btn" id="sendBtn" type="submit" aria-label="发送消息" title="发送消息" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+          <div class="composer-dock" id="composerDock" data-composer-dock role="group" aria-label="会话信息" hidden></div>
+
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <div class="workspace-actions-menu" id="workspaceActionsMenu" role="menu" aria-label="工作区操作" hidden>
+    <button type="button" role="menuitem" data-workspace-action="new-child"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg><span>新建子工作区</span></button>
+    <button type="button" role="menuitem" data-workspace-action="rename"><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg><span>重命名工作区</span></button>
+    <button type="button" role="menuitem" data-workspace-action="archive-all"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span>归档所有会话</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-workspace-action="delete" class="is-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除工作区</span></button>
+  </div>
+
+  <div class="workspace-actions-menu session-actions-menu" id="sessionActionsMenu" role="menu" aria-label="会话操作" hidden>
+    <button type="button" role="menuitem" data-session-action="pin"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span>置顶会话</span></button>
+    <button type="button" role="menuitem" data-session-action="rename"><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg><span>重命名</span></button>
+    <button type="button" role="menuitem" data-session-action="read"><svg class="icon" aria-hidden="true"><use href="#i-mail"/></svg><span>标为未读</span></button>
+    <button type="button" role="menuitem" data-session-action="fork"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg><span>分叉会话</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-session-action="copy-id"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制 Session ID</span></button>
+    <button type="button" role="menuitem" data-session-action="export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>导出会话日志</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-session-action="archive"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span>归档会话</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-session-action="delete" class="is-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除会话</span></button>
+  </div>
+
+  <div class="workspace-picker-menu" id="workspacePickerMenu" role="menu" aria-label="选择工作区" hidden></div>
+
+  <div class="workspace-actions-menu conversation-more-menu" id="conversationMoreMenu" role="menu" aria-label="当前会话操作" hidden>
+    <button type="button" role="menuitem" data-conversation-more-action="markdown"><svg class="icon" aria-hidden="true"><use href="#i-document"/></svg><span>复制会话为 Markdown</span></button>
+    <button type="button" role="menuitem" data-conversation-more-action="copy-id"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制 Session ID</span></button>
+    <button type="button" role="menuitem" data-conversation-more-action="export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>导出会话日志</span></button>
+    <div class="workspace-actions-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-conversation-more-action="delete" class="is-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除会话</span></button>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script src="ai.js?v=0.9.0"></script>
+</body>
+</html>

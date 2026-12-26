@@ -16,6 +16,76 @@ const DEFAULT_TOKEN_TTL_SECONDS = 1800;
 
 let refreshInFlight = null;
 
+// DSH normal retry policy defaults (packages/llm/llm/src/retry-policy.ts plus
+// llm-retry/src/index.ts): retry these provider-neutral failures up to five times
+// after the first request, honoring a bounded provider Retry-After.
+const RETRYABLE_FAILURE_CODES = Object.freeze([
+  'EMPTY_RESPONSE',
+  'INVALID_TOOL_ARGUMENTS',
+  'RATE_LIMIT',
+  'SERVER',
+  'TIMEOUT',
+  'TRANSPORT',
+]);
+
+function modelRequestError(message, code, details = {}) {
+  const error = new Error(message || '模型请求失败');
+  error.name = 'ModelRequestError';
+  error.code = code || 'UNKNOWN';
+  if (Number.isFinite(details.status)) error.status = details.status;
+  if (Number.isFinite(details.providerRetryAfterMs) && details.providerRetryAfterMs > 0) {
+    error.providerRetryAfterMs = details.providerRetryAfterMs;
+  }
+  return error;
+}
+
+function providerErrorFields(raw) {
+  const envelope = raw && typeof raw === 'object' ? raw : {};
+  const error = envelope.error && typeof envelope.error === 'object' ? envelope.error : envelope;
+  if (typeof raw === 'string') return { message: raw, type: '', code: '' };
+  return {
+    message: typeof error.message === 'string' ? error.message : '',
+    type: typeof error.type === 'string' ? error.type : '',
+    code: typeof error.code === 'string' ? error.code : '',
+  };
+}
+
+function parseRetryAfterMs(headers) {
+  if (!headers || typeof headers.get !== 'function') return undefined;
+  const milliseconds = Number.parseFloat(headers.get('retry-after-ms') ?? '');
+  if (Number.isFinite(milliseconds)) return milliseconds > 0 ? milliseconds : undefined;
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter === null || retryAfter === undefined || String(retryAfter).trim() === '') return undefined;
+  const text = String(retryAfter).trim();
+  const seconds = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) * 1000 : Date.parse(text) - Date.now();
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+function isQuotaExceededText(detail) {
+  return /\binsufficient[\s_-]+(?:quota|balance|credits?)\b/i.test(detail)
+    || /\b(?:quota|usage[\s_-]+limit)[\s_-]+(?:exceeded|exhausted|reached)\b/i.test(detail)
+    || /\bexceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?(?:current[\s_-]+)?quota\b/i.test(detail)
+    || /\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b/i.test(detail)
+    || /\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i.test(detail);
+}
+
+function classifyProviderError(raw, status, headers, displayMessage) {
+  const fields = providerErrorFields(raw);
+  const detail = [fields.type, fields.code, fields.message].join(' ');
+  let code;
+  if (status === 401 || status === 403 || ['authentication_error', 'permission_error'].includes(fields.type)) code = 'AUTH';
+  else if (isQuotaExceededText(detail) || status === 402) code = 'QUOTA';
+  else if (status === 429 || fields.type === 'rate_limit_error') code = 'RATE_LIMIT';
+  else if (/context[\s_-](?:length|window)[\s_-](?:exceed|overflow)|maximum context length|context length exceeded/i.test(detail)) code = 'CONTEXT_WINDOW_EXCEEDED';
+  else if (status === 400 || status === 413 || fields.type === 'invalid_request_error') code = 'INVALID_REQUEST';
+  else if ((typeof status === 'number' && status >= 500) || ['api_error', 'overloaded_error'].includes(fields.type)) code = 'SERVER';
+  else code = typeof status === 'number' ? `HTTP_${status}` : 'SERVER';
+  return modelRequestError(displayMessage || fields.message || '模型请求失败', code, {
+    status,
+    providerRetryAfterMs: parseRetryAfterMs(headers),
+  });
+}
+
 // ==================== Token 管理 ====================
 
 function getJwtExpMs(token) {
@@ -150,24 +220,33 @@ async function proxyRequest(path, { method = 'POST', body = null, extraHeaders =
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`${PROXY_BASE}${path}`, init);
+  let res;
+  try {
+    res = await fetch(`${PROXY_BASE}${path}`, init);
+  } catch (fetchError) {
+    const aborted = fetchError && fetchError.name === 'AbortError';
+    const timedOut = fetchError && fetchError.name === 'TimeoutError';
+    throw modelRequestError(fetchError && fetchError.message ? fetchError.message : '模型请求网络连接失败',
+      aborted ? 'ABORTED' : timedOut ? 'TIMEOUT' : 'TRANSPORT');
+  }
 
   if (!res.ok) {
-    const message = await parseError(res);
     if (res.status === 401) clearToken();
-    throw new Error(message);
+    throw await parseError(res);
   }
   return res;
 }
 
 async function parseError(res) {
+  let raw = null;
   try {
-    const data = await res.json();
-    const msg = data?.error?.message || data?.error || data?.message;
-    return `HTTP ${res.status}${msg ? `: ${msg}` : ''}`;
+    raw = await res.json();
   } catch {
-    return `HTTP ${res.status}`;
+    raw = null;
   }
+  const fields = providerErrorFields(raw);
+  const message = `HTTP ${res.status}${fields.message ? `: ${fields.message}` : ''}`;
+  return classifyProviderError(raw, res.status, res.headers, message);
 }
 
 // ==================== SSE 流式解析 ====================
@@ -203,7 +282,17 @@ async function parseSSE(body, onChunk) {
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      let read;
+      try {
+        read = await reader.read();
+      } catch (readError) {
+        if (readError && (readError.code || readError.aiStaleRequest)) throw readError;
+        const aborted = readError && readError.name === 'AbortError';
+        const timedOut = readError && readError.name === 'TimeoutError';
+        throw modelRequestError(readError && readError.message ? readError.message : '流式响应连接中断',
+          aborted ? 'ABORTED' : timedOut ? 'TIMEOUT' : 'TRANSPORT');
+      }
+      const { done, value } = read;
       if (done) {
         // 刷新 TextDecoder 并处理没有尾随换行符的最后一行。
         buffer += decoder.decode();
@@ -296,7 +385,7 @@ export async function openAIChatStream(messages, options = {}, handlers = {}) {
 
   await parseSSE(res.body, (chunk) => {
     if (chunk?.error) {
-      throw new Error(streamErrorMessage(chunk.error, 'OpenAI 流式响应返回错误'));
+      throw classifyProviderError(chunk.error, undefined, undefined, streamErrorMessage(chunk.error, 'OpenAI 流式响应返回错误'));
     }
     handlers.onEvent?.(chunk);
 
@@ -339,6 +428,20 @@ export async function openAIChatStream(messages, options = {}, handlers = {}) {
       }
     }
   });
+
+  for (const toolCall of toolCalls.values()) {
+    try {
+      const parsedArguments = JSON.parse(toolCall.function.arguments || '{}');
+      if (!parsedArguments || typeof parsedArguments !== 'object' || Array.isArray(parsedArguments)) {
+        throw new Error('tool arguments must be a JSON object');
+      }
+    } catch {
+      throw modelRequestError('模型返回了无效的工具调用参数。', 'INVALID_TOOL_ARGUMENTS');
+    }
+  }
+  if (!text.trim() && toolCalls.size === 0) {
+    throw modelRequestError('模型没有返回正文内容。', 'EMPTY_RESPONSE');
+  }
 
   const message = {
     role: 'assistant',
@@ -489,7 +592,7 @@ export async function anthropicMessageStream(messages, opts = {}, handlers = {})
   await parseSSE(res.body, (chunk) => {
     // DeepSeek 的 Anthropic SSE 可能发送无名错误帧：只有 error 字段，没有 type。
     if (chunk?.type === 'error' || chunk?.error) {
-      throw new Error(streamErrorMessage(chunk.error, 'Anthropic 流式响应返回错误'));
+      throw classifyProviderError(chunk.error || chunk, undefined, undefined, streamErrorMessage(chunk.error, 'Anthropic 流式响应返回错误'));
     }
     handlers.onEvent?.(chunk);
 
@@ -672,4 +775,4 @@ export async function deepseekTTS(params) {
   return deepseekToolRequest('tts', { body: params });
 }
 
-export { getToken, clearToken, proxyRequest, parseSSE };
+export { getToken, clearToken, proxyRequest, parseSSE, RETRYABLE_FAILURE_CODES, modelRequestError, parseRetryAfterMs, classifyProviderError };
