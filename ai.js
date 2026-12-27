@@ -52,7 +52,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var aiClientPromise = import('./js/ai-client.js?v=0.9.0');
+      var AI_VERSION = window.ZBAIVersion || '0.0.0';
+      var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
         { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 1048576 }
