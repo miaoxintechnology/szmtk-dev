@@ -15,6 +15,7 @@
     'https://gcore.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://testingcf.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://cdn.jsdmirror.com/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
+    'https://cdn.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     // Last resort: GitHub Raw has no x-jsd-version response header. Use main
     // before a SemVer is known, then pin to the confirmed tag like the CDNs.
     GITHUB_RAW_BASE + GITHUB_RAW_MAIN_REF + '/'

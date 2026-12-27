@@ -187,6 +187,28 @@ async function getToken() {
   return refreshInFlight;
 }
 
+function awaitToken(signal) {
+  if (!signal) return getToken();
+  if (signal.aborted) return Promise.reject(modelRequestError('请求已取消', 'ABORTED'));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    function finish(callback, value) {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      callback(value);
+    }
+    function onAbort() {
+      finish(reject, modelRequestError('请求已取消', 'ABORTED'));
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    getToken().then(
+      (token) => finish(resolve, token),
+      (error) => finish(reject, error),
+    );
+  });
+}
+
 function clearToken() {
   removeStoredToken();
 }
@@ -204,7 +226,7 @@ function isRawRequestBody(body) {
 }
 
 async function proxyRequest(path, { method = 'POST', body = null, extraHeaders = {}, signal = null } = {}) {
-  const token = await getToken();
+  const token = await awaitToken(signal);
   const headers = new Headers(extraHeaders);
   // 放在 extraHeaders 之后设置，调用方不能用额外的同名头覆盖 JWT。
   headers.set('Authorization', `Bearer ${token}`);
@@ -287,7 +309,7 @@ async function parseSSE(body, onChunk) {
       try {
         read = await reader.read();
       } catch (readError) {
-        if (readError && (readError.code || readError.aiStaleRequest)) throw readError;
+        if (readError && ((typeof readError.code === 'string' && readError.code) || readError.aiStaleRequest)) throw readError;
         const aborted = readError && readError.name === 'AbortError';
         const timedOut = readError && readError.name === 'TimeoutError';
         throw modelRequestError(readError && readError.message ? readError.message : '流式响应连接中断',
@@ -369,9 +391,11 @@ export async function chatOpenAI(messages, model = 'deepseek-flash', options = {
 }
 
 export async function openAIChatStream(messages, options = {}, handlers = {}) {
+  const signal = handlers.signal || null;
   const res = await proxyRequest('/openai/v1/chat/completions', {
     method: 'POST',
     body: openAIBody(messages, options, true),
+    signal,
   });
 
   let text = '';

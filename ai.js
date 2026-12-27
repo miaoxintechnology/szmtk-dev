@@ -9,6 +9,7 @@
       var title = document.getElementById('topbarTitle');
       var input = document.getElementById('composerInput');
       var sendBtn = document.getElementById('sendBtn');
+      var stopBtn = document.getElementById('stopBtn');
       var form = document.getElementById('composerForm');
       var toast = document.getElementById('toast');
       var toastTimer = null;
@@ -52,7 +53,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.3';
+      var AI_VERSION = window.ZBAIVersion || '0.0.6';
       var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
@@ -141,6 +142,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var trajectoryCollapsedTurns = Object.create(null);
       var trajectorySelectedRowId = null;
       var trajectoryInspectorTab = 'overview';
+      var trajectoryJsonTreeUid = 0;
       var assistantProcessUid = 0;
       var openPopoverKind = null;
 
@@ -179,11 +181,21 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function syncSendState() {
         var busy = chat.busy;
+        var stopping = busy && !!(chat.turn && chat.turn.stopRequested);
+        sendBtn.hidden = busy;
         sendBtn.disabled = busy || !input.value.trim();
         sendBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
         var label = busy ? '正在生成回答…' : '发送消息';
         sendBtn.setAttribute('aria-label', label);
         sendBtn.title = label;
+        if (stopBtn) {
+          stopBtn.hidden = !busy;
+          stopBtn.disabled = !busy || stopping;
+          stopBtn.setAttribute('aria-busy', stopping ? 'true' : 'false');
+          var stopLabel = stopping ? '正在停止生成…' : '停止生成';
+          stopBtn.setAttribute('aria-label', stopLabel);
+          stopBtn.title = stopLabel;
+        }
         syncModelControlsState();
       }
 
@@ -199,8 +211,20 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function blockWhileBusy() {
         if (!chat.busy) return false;
-        showToast('正在生成回答，请稍候…');
+        showToast('正在生成回答，请先停止生成。');
         return true;
+      }
+
+      function stopGeneration() {
+        if (!chat.busy || !chat.turn || chat.turn.stopRequested) return;
+        var turn = chat.turn;
+        turn.stopRequested = true;
+        turn.stopping = true;
+        setTurnRetryStatus(turn, '');
+        syncSendState();
+        try {
+          if (turn.controller) turn.controller.abort();
+        } catch (error) {}
       }
 
       function newId(prefix) {
@@ -767,9 +791,27 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return failure;
       }
 
+      function normalizeTurnEndCancelCause(raw) {
+        if (!isHistoryObject(raw) || typeof raw.kind !== 'string') return null;
+        if (raw.kind === 'user' || raw.kind === 'parent' || raw.kind === 'disposed' || raw.kind === 'legacy') {
+          return { kind: raw.kind };
+        }
+        if (raw.kind === 'hook' && typeof raw.reason === 'string' && raw.reason) {
+          return { kind: 'hook', reason: raw.reason };
+        }
+        return null;
+      }
+
       function normalizeTurnEndReason(reason) {
         if (!isHistoryObject(reason)) return null;
-        if (reason.kind === 'completed' || reason.kind === 'max-tokens') return { kind: reason.kind };
+        if (reason.kind === 'completed' || reason.kind === 'max-tokens'
+          || reason.kind === 'blocked' || reason.kind === 'interrupted' || reason.kind === 'forked') {
+          return { kind: reason.kind };
+        }
+        if (reason.kind === 'aborted') {
+          var cause = normalizeTurnEndCancelCause(reason.reason);
+          return cause ? { kind: 'aborted', reason: cause } : null;
+        }
         if (reason.kind !== 'error') return null;
         var error = normalizeLlmFailure(reason.error);
         if (!error) return null;
@@ -1119,6 +1161,37 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return normalizeReplayState({ response: response });
       }
 
+      function captureStreamMetadata(turn, chunk) {
+        if (!isHistoryObject(chunk)) return;
+        var meta = turn.streamMeta || {};
+        if (typeof chunk.id === 'string' && chunk.id) meta.id = chunk.id;
+        if (typeof chunk.object === 'string' && chunk.object) meta.object = chunk.object;
+        if (typeof chunk.created === 'number' && isFinite(chunk.created)) meta.created = chunk.created;
+        if (typeof chunk.model === 'string' && chunk.model) meta.model = chunk.model;
+        if (typeof chunk.system_fingerprint === 'string' && chunk.system_fingerprint) {
+          meta.system_fingerprint = chunk.system_fingerprint;
+        }
+        var choice = chunk.choices && chunk.choices[0];
+        if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) {
+          meta.finish_reason = choice.finish_reason;
+        }
+        turn.streamMeta = meta;
+        if (chunk.usage) {
+          var usage = normalizeUsageFromResult(chunk.usage);
+          if (usage) turn.streamUsage = usage;
+        }
+      }
+
+      function replayStateFromStreamMeta(meta) {
+        if (!isHistoryObject(meta)) return null;
+        var response = {};
+        ['id', 'object', 'created', 'model', 'system_fingerprint', 'finish_reason'].forEach(function (key) {
+          if (meta[key] !== undefined) response[key] = meta[key];
+        });
+        if (!Object.keys(response).length) return null;
+        return normalizeReplayState({ response: response });
+      }
+
       function createAssistantHistoryData(turnNumber, step, modelId, reasoning, content, options) {
         options = options || {};
         var blocks = [];
@@ -1143,6 +1216,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (replayState) data.message.source.replayState = replayState;
         }
         if (options.timeKnown === false) data.timeKnown = false;
+        if (options.interrupted === true && options.attempt !== true) data.interrupted = true;
         var finishReason = normalizeHistoryFinishReason(options.finishReason);
         if (finishReason) data.finishReason = finishReason;
         var timing = {};
@@ -1648,6 +1722,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             if (typeof timing.decodeMs === 'number') assistant.decodeMs = timing.decodeMs;
             if (data.finishReason) assistant.finishReason = historyFinishReasonKind(data.finishReason);
             if (data.usage) assistant.usage = data.usage;
+            if (data.interrupted === true) assistant.interrupted = true;
             if (turnPrompts[data.turn]) {
               assistant.systemPrompt = turnPrompts[data.turn].text;
               if (turnPrompts[data.turn].update) assistant.systemPromptUpdate = true;
@@ -1688,6 +1763,31 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             }
             messages.push(failed);
             delete attempts[data.turn];
+          } else if (event.type === 'turn/end' && data.reason.kind === 'aborted') {
+            var stopped = assistantsByTurn[data.turn];
+            if (stopped) {
+              stopped.turnStatus = 'aborted';
+              var stoppedStart = turnStarts[data.turn];
+              if (stoppedStart && stoppedStart.timed) {
+                stopped.turnDurationMs = Math.max(0, event.time - stoppedStart.time);
+              }
+            } else {
+              var stoppedWithoutContent = {
+                role: 'assistant', content: '', turn: data.turn, time: event.time,
+                turnStatus: 'aborted', interrupted: true, syntheticStopped: true,
+                model: getAiModel(currentModel) ? currentModel : DEFAULT_AI_MODEL,
+                reasoningEffort: getAiEffort(currentEffort) ? currentEffort : DEFAULT_AI_REASONING_EFFORT
+              };
+              var stoppedTurnStart = turnStarts[data.turn];
+              if (stoppedTurnStart && stoppedTurnStart.timed) {
+                stoppedWithoutContent.turnDurationMs = Math.max(0, event.time - stoppedTurnStart.time);
+              }
+              if (turnPrompts[data.turn]) {
+                stoppedWithoutContent.systemPrompt = turnPrompts[data.turn].text;
+                if (turnPrompts[data.turn].update) stoppedWithoutContent.systemPromptUpdate = true;
+              }
+              messages.push(stoppedWithoutContent);
+            }
           } else if (event.type === 'turn/end' && data.reason.kind === 'max-tokens') {
             var target = assistantsByTurn[data.turn];
             if (target) {
@@ -2522,6 +2622,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           firstDeltaAt: null,
           reasoningStartedAt: null,
           reasoningEndedAt: null,
+          controller: typeof window.AbortController === 'function' ? new window.AbortController() : null,
+          stopRequested: false,
+          streamMeta: null,
+          streamUsage: null,
           generation: chat.generation,
           renderScheduled: false
         };
@@ -2543,6 +2647,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         turn.firstDeltaAt = null;
         turn.reasoningStartedAt = null;
         turn.reasoningEndedAt = null;
+        turn.streamMeta = null;
+        turn.streamUsage = null;
         turn.startedAt = Date.now();
         turn.body.innerHTML = '';
         turn.reasoningBody.textContent = '';
@@ -2847,7 +2953,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
           if (node.nodeType !== 1) return;
           var tag = node.tagName;
-          if (node.matches && node.matches('.md-code-bar,.footnote-backref,button,script,style,.katex')) return;
+          if (node.matches && node.matches('.md-code-bar,.footnote-backref,button,script,style,.katex,.assistant-stopped')) return;
           if (tag === 'BR') { chunks.push('\n'); return; }
           if (tag === 'IMG') {
             var alt = node.getAttribute('alt');
@@ -3184,7 +3290,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var host = element.querySelector('.assistant-process');
         if (!host) return;
         var detail = prepareAssistantProcessDetail(element, message.turn);
-        var terminal = message.turnStatus === 'completed' || message.turnStatus === 'error';
+        var terminal = message.turnStatus === 'completed' || message.turnStatus === 'error' || message.turnStatus === 'aborted';
         if (terminal) {
           var summary = host.querySelector('.turn-process');
           if (!summary) {
@@ -3199,6 +3305,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             summaryText = hasDuration
               ? '处理失败，用时 ' + formatRunDuration(Math.max(1000, message.turnDurationMs))
               : '处理失败';
+          } else if (message.turnStatus === 'aborted') {
+            summaryText = '已停止';
           } else {
             summaryText = hasDuration
               ? '已完成，用时 ' + formatRunDuration(Math.max(1000, message.turnDurationMs))
@@ -3223,7 +3331,14 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           ? { text: message.systemPrompt, update: message.systemPromptUpdate === true }
           : null;
         if (promptInfo && !host.querySelector('.process-injections')) renderAssistantInjections(element, promptInfo);
-        if (terminal) setAssistantProcessExpanded(element, false);
+        if (terminal) {
+          setAssistantProcessExpanded(element, message.turnStatus === 'aborted');
+          if (message.turnStatus === 'aborted') {
+            summary.disabled = true;
+            summary.setAttribute('aria-label', '已停止');
+            summary.title = '已停止';
+          }
+        }
       }
 
       function positionUsagePopover() {
@@ -4441,10 +4556,17 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function renderStoredAssistant(message, conversation) {
         var element = assistantTemplate.cloneNode(true);
         var isError = !!(message.error && typeof message.error.message === 'string');
-        element.setAttribute('data-status', isError ? 'error' : 'done');
+        var isInterrupted = !isError && message.interrupted === true;
+        element.setAttribute('data-status', isError ? 'error' : (isInterrupted ? 'stopped' : 'done'));
         element.removeAttribute('aria-busy');
         var body = element.querySelector('.assistant-body');
         body.innerHTML = assistantMarkdown.renderMarkdown(message.content || '');
+        if (isInterrupted) {
+          var stoppedMarker = document.createElement('span');
+          stoppedMarker.className = 'assistant-stopped';
+          stoppedMarker.textContent = '已停止';
+          body.appendChild(stoppedMarker);
+        }
         var modelLabel = element.querySelector('.assistant-model');
         if (modelLabel) modelLabel.textContent = message.model || DEFAULT_AI_MODEL;
         var reasoningRow = element.querySelector('.reasoning-row');
@@ -4470,7 +4592,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
         renderAssistantProcess(element, message, conversation);
         if (isError) appendTurnErrorBox(element, message.error.message);
-        else attachAssistantFooter(element, message, conversation);
+        else if (message.syntheticStopped !== true) attachAssistantFooter(element, message, conversation);
         return element;
       }
 
@@ -4929,6 +5051,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (status === 'completed') return '已完成';
           if (status === 'max-tokens') return '已达到长度上限';
           if (status === 'error') return '失败';
+          if (status === 'aborted' || status === 'interrupted') return '已停止';
           return '进行中';
         }
 
@@ -5044,6 +5167,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
                 assistantMetric.push(formatCompactDuration(decodeMs));
               }
             }
+            if (data.interrupted === true) assistantMetric.push('已停止');
             var assistantDuration = decodeMs !== null && decodeMs > 0 ? decodeMs : reasoningMs;
             addRow(turn, {
               kind: 'assistant', tag: '助手', title: isFinal ? '助手回答' : '助手回答（失败尝试）',
@@ -5052,7 +5176,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               detailMeta: usage ? trajectoryUsageMeta(usage) : '',
               time: event.time, metric: assistantMetric.join(' · '), usage: usage || null,
               reasoningMs: reasoningMs, decodeMs: decodeMs, durationMs: assistantDuration,
-              stepNumber: data.step, countsAsStep: true, attempt: !isFinal
+              stepNumber: data.step, countsAsStep: true, attempt: !isFinal,
+              interrupted: data.interrupted === true
             }, event);
           } else if (event.type === 'tool/call' || event.type === 'tool/result') {
             var toolIsCall = event.type === 'tool/call';
@@ -5097,7 +5222,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           } else if (event.type === 'turn/end') {
             turn.endTime = event.time;
             if (turn.timed) turn.durationMs = Math.max(0, event.time - turn.startTime);
-            turn.status = data.reason.kind === 'error' ? 'error' : (data.reason.kind === 'max-tokens' ? 'max-tokens' : 'completed');
+            turn.status = data.reason.kind === 'error' ? 'error'
+              : (data.reason.kind === 'max-tokens' ? 'max-tokens'
+                : (data.reason.kind === 'aborted' ? 'aborted'
+                  : (data.reason.kind === 'interrupted' ? 'interrupted' : 'completed')));
             if (data.reason.kind === 'error') {
               turn.errorMessage = data.reason.error.message;
               addRow(turn, {
@@ -5142,7 +5270,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       var TRAJECTORY_INSPECTOR_TABS = [
         { id: 'overview', name: '概览' }, { id: 'content', name: '内容' },
-        { id: 'usage', name: '用量' }, { id: 'raw', name: '原始' }
+        { id: 'usage', name: '用量' }, { id: 'raw', name: '原始' }, { id: 'json', name: 'JSON' }
       ];
 
       function formatTrajectoryDateTime(timestamp) {
@@ -5235,6 +5363,174 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return first;
       }
 
+      function appendTrajectoryJsonTree(container, rootValue) {
+        var tree = document.createElement('div');
+        tree.className = 'trajectory-json-tree';
+        tree.setAttribute('role', 'group');
+        tree.setAttribute('aria-label', '可折叠的 JSON 树');
+        function valueKind(value) {
+          if (Array.isArray(value)) return 'array';
+          return value !== null && typeof value === 'object' ? 'object' : '';
+        }
+        function appendKey(row, key) {
+          if (key === null) return;
+          var keyNode = document.createElement('span');
+          keyNode.className = 'trajectory-json-key';
+          keyNode.textContent = typeof key === 'number' ? String(key) : JSON.stringify(String(key));
+          var colon = document.createElement('span');
+          colon.className = 'trajectory-json-colon';
+          colon.textContent = ': ';
+          row.appendChild(keyNode);
+          row.appendChild(colon);
+        }
+        function appendComma(row, last) {
+          if (last) return;
+          var comma = document.createElement('span');
+          comma.className = 'trajectory-json-comma';
+          comma.textContent = ',';
+          row.appendChild(comma);
+        }
+        function appendScalar(row, value) {
+          var valueNode = document.createElement('span');
+          valueNode.className = 'trajectory-json-value';
+          if (value === null) {
+            valueNode.classList.add('is-null');
+            valueNode.textContent = 'null';
+          } else if (typeof value === 'string') {
+            valueNode.classList.add('is-string');
+            valueNode.textContent = JSON.stringify(value);
+          } else if (typeof value === 'number') {
+            valueNode.classList.add('is-number');
+            valueNode.textContent = Number.isFinite(value) ? String(value) : 'null';
+          } else if (typeof value === 'boolean') {
+            valueNode.classList.add('is-boolean');
+            valueNode.textContent = String(value);
+          } else {
+            valueNode.classList.add('is-null');
+            valueNode.textContent = 'null';
+          }
+          row.appendChild(valueNode);
+        }
+        function buildNode(key, value, depth, last) {
+          var kind = valueKind(value);
+          var childKeys = kind === 'array' ? null : (kind === 'object' ? Object.keys(value).filter(function (name) { return value[name] !== undefined; }) : []);
+          var count = kind === 'array' ? value.length : (kind === 'object' ? childKeys.length : 0);
+          if (!kind || !count) {
+            var leaf = document.createElement('div');
+            leaf.className = 'trajectory-json-leaf';
+            leaf.style.paddingLeft = (depth * 14) + 'px';
+            var spacer = document.createElement('span');
+            spacer.className = 'trajectory-json-spacer';
+            spacer.setAttribute('aria-hidden', 'true');
+            leaf.appendChild(spacer);
+            appendKey(leaf, key);
+            if (kind) {
+              var empty = document.createElement('span');
+              empty.className = 'trajectory-json-value is-bracket';
+              empty.textContent = kind === 'array' ? '[]' : '{}';
+              leaf.appendChild(empty);
+            } else appendScalar(leaf, value);
+            appendComma(leaf, last);
+            return leaf;
+          }
+          var node = document.createElement('div');
+          node.className = 'trajectory-json-node';
+          node.setAttribute('data-json-kind', kind);
+          var row = document.createElement('div');
+          row.className = 'trajectory-json-row';
+          row.style.paddingLeft = (depth * 14) + 'px';
+          var groupId = 'trajectory-json-group-' + (++trajectoryJsonTreeUid);
+          var toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'trajectory-json-toggle';
+          toggle.setAttribute('aria-expanded', 'true');
+          toggle.setAttribute('aria-controls', groupId);
+          var subject = key === null ? '根节点' : (typeof key === 'number' ? String(key) : JSON.stringify(String(key)));
+          var countLabel = kind === 'array' ? count + ' 项' : count + ' 个字段';
+          function updateToggle(expanded) {
+            toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            var action = (expanded ? '折叠 ' : '展开 ') + subject + '，' + countLabel;
+            toggle.setAttribute('aria-label', action);
+            toggle.title = action;
+          }
+          updateToggle(true);
+          toggle.innerHTML = '<svg class="icon trajectory-json-chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
+          row.appendChild(toggle);
+          appendKey(row, key);
+          var bracket = document.createElement('span');
+          bracket.className = 'trajectory-json-bracket';
+          bracket.textContent = kind === 'array' ? '[' : '{';
+          row.appendChild(bracket);
+          var summary = document.createElement('span');
+          summary.className = 'trajectory-json-summary';
+          summary.textContent = kind === 'array' ? '…]' : '…}';
+          row.appendChild(summary);
+          var children = document.createElement('div');
+          children.className = 'trajectory-json-children';
+          children.id = groupId;
+          children.setAttribute('role', 'group');
+          if (kind === 'array') {
+            for (var index = 0; index < value.length; index++) {
+              var item = value[index] === undefined ? null : value[index];
+              children.appendChild(buildNode(index, item, depth + 1, index === value.length - 1));
+            }
+          } else {
+            for (var keyIndex = 0; keyIndex < childKeys.length; keyIndex++) {
+              var childKey = childKeys[keyIndex];
+              children.appendChild(buildNode(childKey, value[childKey], depth + 1, keyIndex === childKeys.length - 1));
+            }
+          }
+          var closing = document.createElement('div');
+          closing.className = 'trajectory-json-closing';
+          closing.style.paddingLeft = ((depth + 1) * 14) + 'px';
+          var closeBracket = document.createElement('span');
+          closeBracket.className = 'trajectory-json-bracket';
+          closeBracket.textContent = kind === 'array' ? ']' : '}';
+          closing.appendChild(closeBracket);
+          appendComma(closing, last);
+          function setCollapsed(collapsed) {
+            node.classList.toggle('is-collapsed', collapsed);
+            children.hidden = collapsed;
+            closing.hidden = collapsed;
+            updateToggle(!collapsed);
+          }
+          toggle.addEventListener('click', function () {
+            setCollapsed(toggle.getAttribute('aria-expanded') === 'true');
+          });
+          toggle.addEventListener('keydown', function (event) {
+            if (event.key === 'ArrowLeft' && toggle.getAttribute('aria-expanded') === 'true') {
+              event.preventDefault();
+              setCollapsed(true);
+              return;
+            }
+            if (event.key === 'ArrowRight' && toggle.getAttribute('aria-expanded') === 'false') {
+              event.preventDefault();
+              setCollapsed(false);
+              return;
+            }
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+            var visibleToggles = Array.prototype.slice.call(tree.querySelectorAll('.trajectory-json-toggle')).filter(function (candidate) {
+              return candidate.getClientRects().length > 0;
+            });
+            var currentIndex = visibleToggles.indexOf(toggle);
+            if (currentIndex < 0 || !visibleToggles.length) return;
+            event.preventDefault();
+            var nextIndex = currentIndex;
+            if (event.key === 'ArrowDown') nextIndex = Math.min(visibleToggles.length - 1, currentIndex + 1);
+            else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1);
+            else if (event.key === 'Home') nextIndex = 0;
+            else nextIndex = visibleToggles.length - 1;
+            visibleToggles[nextIndex].focus();
+          });
+          node.appendChild(row);
+          node.appendChild(children);
+          node.appendChild(closing);
+          return node;
+        }
+        tree.appendChild(buildNode(null, rootValue, 0, true));
+        container.appendChild(tree);
+      }
+
       function appendTrajectoryFact(facts, label, value) {
         if (value === undefined || value === null || value === '') return;
         var item = document.createElement('div');
@@ -5318,6 +5614,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           tab.setAttribute('data-trajectory-focus-restore', 'inspector-tab:' + item.id);
           tab.tabIndex = item.id === selectedTab ? 0 : -1;
           tab.textContent = item.name;
+          if (item.id === 'json') tab.title = '数之谜 AI 持久化原始事件（JSON）';
           tab.addEventListener('click', function () { setTrajectoryInspectorTab(item.id); });
           tab.addEventListener('keydown', function (event) {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
@@ -5374,6 +5671,33 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             appendPre('（无内容）');
           }
         }
+        function appendAssistantRawText() {
+          var blocks = selectedRow.eventData && selectedRow.eventData.message && selectedRow.eventData.message.content;
+          var hasContent = false;
+          if (Array.isArray(blocks)) {
+            blocks.forEach(function (block) {
+              if (!block || (block.type !== 'reasoning' && block.type !== 'text')
+                || typeof block.text !== 'string' || !block.text) return;
+              appendSectionLabel('未渲染纯文本 · ' + (block.type === 'reasoning' ? '思考' : '输出'));
+              appendPre(block.text, 'trajectory-inspector-raw-text');
+              hasContent = true;
+            });
+          }
+          if (!hasContent && selectedRow.reasoning) {
+            appendSectionLabel('未渲染纯文本 · 思考');
+            appendPre(selectedRow.reasoning, 'trajectory-inspector-raw-text');
+            hasContent = true;
+          }
+          if (!hasContent && selectedRow.output) {
+            appendSectionLabel('未渲染纯文本 · 输出');
+            appendPre(selectedRow.output, 'trajectory-inspector-raw-text');
+            hasContent = true;
+          }
+          if (!hasContent) {
+            appendSectionLabel('未渲染纯文本');
+            appendPre('（无内容）', 'trajectory-inspector-raw-text');
+          }
+        }
 
         if (selectedTab === 'overview') {
           var facts = document.createElement('dl');
@@ -5385,6 +5709,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             appendTrajectoryFact(facts, '调用 ID', selectedRow.toolCallId);
             appendTrajectoryFact(facts, '工具状态', selectedRow.toolStatus === 'pending' ? '进行中' : (selectedRow.toolStatus === 'error' ? '失败' : '已完成'));
           }
+          if (selectedRow.interrupted) appendTrajectoryFact(facts, '状态', '已停止');
           if (selectedRow.errorCode) appendTrajectoryFact(facts, '错误代码', selectedRow.errorCode);
           if (selectedRow.kind === 'assistant') {
             if (typeof selectedRow.reasoningMs === 'number') appendTrajectoryFact(facts, '思考耗时', formatTrajectoryDuration(selectedRow.reasoningMs));
@@ -5457,10 +5782,19 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             panel.appendChild(usageFacts);
           }
           inspector.appendChild(panel);
+        } else if (selectedTab === 'raw') {
+          if (selectedRow.kind === 'assistant') appendAssistantRawText();
+          else {
+            appendSectionLabel('未渲染纯文本');
+            var rawText = selectedRow.detail || '（无内容）';
+            if (selectedRow.kind === 'tool' && selectedRow.toolStatus === 'pending') rawText += '\n\n工具尚未返回结果。';
+            appendPre(rawText, 'trajectory-inspector-raw-text');
+          }
+          inspector.appendChild(panel);
         } else {
           appendSectionLabel('持久化原始事件 · JSON');
           var raw = trajectoryRawRecord(selectedRow);
-          appendPre(JSON.stringify(raw, null, 2), 'trajectory-inspector-json');
+          appendTrajectoryJsonTree(panel, raw);
           inspector.appendChild(panel);
         }
         inspector.classList.add('has-selection');
@@ -7126,6 +7460,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function finishTurn(turn) {
         turn.thinking = false;
+        turn.stopping = false;
         turn.element.removeAttribute('aria-busy');
         chat.busy = false;
         chat.turn = null;
@@ -7170,6 +7505,66 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         saveHistoryState();
       }
 
+      function stoppedGenerationError() {
+        var error = new Error('生成已停止。');
+        error.name = 'AbortError';
+        error.code = 'ABORTED';
+        return error;
+      }
+
+      function recordStoppedTurn(conversation, turn, stoppedAt) {
+        var reasoningEnd = turn.reasoningEndedAt === null ? stoppedAt : turn.reasoningEndedAt;
+        var reasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
+        var timing = {};
+        if (turn.reasoningSeen) timing.reasoningMs = Math.max(0, reasoningEnd - reasoningStart);
+        if (turn.firstDeltaAt !== null) timing.decodeMs = Math.max(0, stoppedAt - turn.firstDeltaAt);
+        var hasPartialContent = !!(turn.reasoning || turn.text);
+        if (hasPartialContent) {
+          var interruptedData = createAssistantHistoryData(
+            turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+            turn.reasoningSeen ? turn.reasoning : '', turn.text,
+            {
+              interrupted: true,
+              replayState: replayStateFromStreamMeta(turn.streamMeta),
+              timing: timing,
+              usage: turn.streamUsage || null
+            }
+          );
+          appendConversationEvent(conversation, 'assistant/message', interruptedData, stoppedAt);
+        } else {
+          var stoppedAttempt = createAssistantHistoryData(
+            turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+            '', '', { attempt: true }
+          );
+          appendConversationEvent(conversation, 'assistant/attempt', stoppedAttempt, stoppedAt);
+        }
+        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, stoppedAt);
+        appendConversationEvent(conversation, 'turn/end', {
+          turn: turn.turnNumber,
+          reason: { kind: 'aborted', reason: { kind: 'user' } }
+        }, stoppedAt);
+        conversation.updatedAt = stoppedAt;
+        saveHistoryState();
+      }
+
+      function waitForTurnDelay(turn, delayMs) {
+        return new Promise(function (resolve) {
+          var controller = turn.controller;
+          if (!controller || controller.signal.aborted || turn.stopRequested) {
+            resolve();
+            return;
+          }
+          var timer = null;
+          function finish() {
+            if (timer !== null) clearTimeout(timer);
+            controller.signal.removeEventListener('abort', finish);
+            resolve();
+          }
+          timer = setTimeout(finish, delayMs);
+          controller.signal.addEventListener('abort', finish, { once: true });
+        });
+      }
+
       function startResponse(requestMessages, turn, conversation, requestConfig) {
         var requestOptions = buildAIRequestOptions(requestConfig.model, requestConfig.reasoningEffort);
         var retryId = newId('retry');
@@ -7195,9 +7590,17 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
 
         function callModel(client) {
+          if (turn.stopRequested) throw stoppedGenerationError();
+          if (!isCurrentTurn(turn)) throw STALE_REQUEST;
           return client.openAIChatStream(requestMessages, requestOptions, {
+            signal: turn.controller ? turn.controller.signal : null,
+            onEvent: function (chunk) {
+              if (!isCurrentTurn(turn) || turn.stopRequested) return;
+              captureStreamMetadata(turn, chunk);
+            },
             onReasoningDelta: function (delta) {
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              if (turn.stopRequested) throw stoppedGenerationError();
               var deltaAt = Date.now();
               if (turn.firstDeltaAt === null) turn.firstDeltaAt = deltaAt;
               if (turn.reasoningStartedAt === null) turn.reasoningStartedAt = deltaAt;
@@ -7212,6 +7615,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             },
             onTextDelta: function (delta) {
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              if (turn.stopRequested) throw stoppedGenerationError();
               var textAt = Date.now();
               if (turn.firstDeltaAt === null) turn.firstDeltaAt = textAt;
               if (turn.reasoningSeen && turn.reasoningEndedAt === null) turn.reasoningEndedAt = textAt;
@@ -7223,6 +7627,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               scheduleAssistantRender(turn);
             }
           }).then(function (result) {
+            if (turn.stopRequested) throw stoppedGenerationError();
+            if (!isCurrentTurn(turn)) throw STALE_REQUEST;
             var choice = result && result.choices && result.choices[0];
             var message = choice && choice.message || {};
             if (typeof message.content === 'string') turn.text = message.content;
@@ -7247,11 +7653,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
         async function runModelRequest(client) {
           while (true) {
+            if (turn.stopRequested) throw stoppedGenerationError();
             try {
               return await callModel(client);
             } catch (error) {
               if (error && error.aiStaleRequest) throw error;
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              if (turn.stopRequested) throw error;
               var code = error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN';
               if (AI_RETRYABLE_CODES.indexOf(code) < 0 || retryCount >= AI_RETRY_MAX_RETRIES) throw error;
               var retryNumber = retryCount + 1;
@@ -7274,8 +7682,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               saveHistoryState();
               resetAssistantAttempt(turn);
               setTurnRetryStatus(turn, '请求失败（' + failure.code + '），' + formatRetryDelay(delayMs) + '后重试（' + retryCount + '/' + AI_RETRY_MAX_RETRIES + '）…');
-              await new Promise(function (resolve) { setTimeout(resolve, delayMs); });
+              await waitForTurnDelay(turn, delayMs);
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              if (turn.stopRequested) throw stoppedGenerationError();
               appendConversationEvent(conversation, 'llm/retry-started', {
                 retryId: retryId,
                 turn: turn.turnNumber,
@@ -7293,6 +7702,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           return runModelRequest(client);
         }).then(function (result) {
           if (!isCurrentTurn(turn)) return;
+          if (turn.stopRequested) throw stoppedGenerationError();
           setTurnRetryStatus(turn, '');
           var choice = result && result.choices && result.choices[0];
           var message = choice && choice.message || {};
@@ -7367,6 +7777,24 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }).catch(function (error) {
           if (error && error.aiStaleRequest) return;
           if (!isCurrentTurn(turn)) return;
+          if (turn.stopRequested) {
+            var stoppedAt = Date.now();
+            var stoppedReasoningEnd = turn.reasoningEndedAt === null ? stoppedAt : turn.reasoningEndedAt;
+            var stoppedReasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
+            var stoppedReasoningMs = turn.reasoningSeen ? Math.max(0, stoppedReasoningEnd - stoppedReasoningStart) : 0;
+            if (turn.reasoningSeen) {
+              turn.thinking = false;
+              updateReasoningLabel(turn, stoppedReasoningMs);
+            }
+            setTurnRetryStatus(turn, '');
+            renderAssistantBody(turn);
+            recordStoppedTurn(conversation, turn, stoppedAt);
+            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
+            else renderConversation(conversation);
+            showToast('已停止生成');
+            finishTurn(turn);
+            return;
+          }
           setTurnRetryStatus(turn, '');
           var failedAt = Date.now();
           var failedReasoningEnd = turn.reasoningEndedAt === null ? failedAt : turn.reasoningEndedAt;
@@ -7541,6 +7969,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       });
 
       sendBtn.addEventListener('mousedown', function (event) { event.preventDefault(); });
+      if (stopBtn) {
+        stopBtn.addEventListener('mousedown', function (event) { event.preventDefault(); });
+        stopBtn.addEventListener('click', stopGeneration);
+      }
 
       form.addEventListener('submit', function (event) {
         event.preventDefault();
@@ -7589,7 +8021,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (prompt) previousPrompt = prompt;
         });
         var priorRequestMessages = conversation.messages.filter(function (message) {
-          return !message.error && (message.role === 'user' || message.role === 'assistant');
+          return !message.error && (message.role === 'user'
+            || (message.role === 'assistant' && message.syntheticStopped !== true && !!message.content.trim()));
         }).map(function (message) {
           return { role: message.role, content: message.content };
         });

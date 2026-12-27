@@ -1867,6 +1867,8 @@ body {
       user-select: none;
     }
     .turn-process:hover { color: var(--text-2); }
+    .turn-process:disabled { cursor: default; }
+    .turn-process:disabled .turn-process-chevron { display: none; }
     .turn-process:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
     .turn-process-label { flex: 0 1 auto; min-width: 0; }
     .turn-process-chevron { flex: none; width: 13px !important; height: 13px !important; color: var(--text-4); transition: transform .14s ease; }
@@ -2157,6 +2159,15 @@ body {
       color: var(--text-3);
       font-size: 12px;
       line-height: 1.65;
+    }
+    .assistant-stopped {
+      display: inline-block;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: var(--hover);
+      color: var(--text-3);
+      font-size: 11px;
+      line-height: 18px;
     }
     .turn-error {
       margin-top: 12px;
@@ -2519,7 +2530,9 @@ body {
     .send-btn:hover:not(:disabled) { background: var(--blue-hover); }
     .send-btn:active:not(:disabled) { transform: scale(.96); }
     .send-btn:disabled { opacity: .38; cursor: default; }
+    .send-btn[hidden] { display: none; }
     .send-btn .icon { width: 17px; height: 17px; }
+    .stop-btn .icon { width: 18px; height: 18px; }
     .composer-dock {
       display: flex;
       align-items: center;
@@ -3249,7 +3262,51 @@ body {
       overflow-wrap: anywhere;
       scrollbar-width: thin;
     }
-    .trajectory-inspector-json { white-space: pre; }
+    .trajectory-json-tree {
+      box-sizing: border-box;
+      max-height: 300px;
+      margin: 0;
+      overflow: auto;
+      padding: 8px 10px 8px 4px;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--dsw-alias-markdown-code-block) 72%, transparent);
+      color: var(--text-2);
+      font-family: var(--ds-font-family-code);
+      font-size: 11.5px;
+      line-height: 17px;
+      white-space: pre;
+      scrollbar-width: thin;
+    }
+    .trajectory-json-node, .trajectory-json-children { display: block; }
+    .trajectory-json-row, .trajectory-json-leaf, .trajectory-json-closing { box-sizing: border-box; display: flex; align-items: center; width: max-content; min-width: 100%; }
+    .trajectory-json-leaf, .trajectory-json-closing { min-height: 17px; }
+    .trajectory-json-toggle {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 16px;
+      height: 17px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 3px;
+      background: transparent;
+      color: var(--text-4);
+      cursor: pointer;
+    }
+    .trajectory-json-toggle:hover { background: var(--hover); color: var(--text-2); }
+    .trajectory-json-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: -1px; }
+    .trajectory-json-chevron { width: 10px !important; height: 10px !important; opacity: .78; transition: transform .12s ease; }
+    .trajectory-json-toggle[aria-expanded="true"] .trajectory-json-chevron { transform: rotate(90deg); }
+    .trajectory-json-spacer { flex: none; width: 16px; height: 17px; }
+    .trajectory-json-key { color: var(--md-code-name); }
+    .trajectory-json-value.is-string { color: var(--md-code-string); }
+    .trajectory-json-value.is-number { color: var(--md-code-constant); }
+    .trajectory-json-value.is-boolean, .trajectory-json-value.is-null { color: var(--md-code-keyword); }
+    .trajectory-json-value.is-bracket, .trajectory-json-bracket, .trajectory-json-colon, .trajectory-json-comma { color: var(--text-3); }
+    .trajectory-json-summary { display: none; color: var(--text-4); }
+    .trajectory-json-node.is-collapsed > .trajectory-json-row .trajectory-json-summary { display: inline; }
+    .trajectory-json-children[hidden], .trajectory-json-closing[hidden] { display: none; }
     .trajectory-inspector-markdown {
       box-sizing: border-box;
       max-height: 320px;
