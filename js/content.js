@@ -7,12 +7,17 @@
   var CONTENT_REPO = 'miaoxintechnology/miaoxintechnology-szmtk-content';
   var CONTENT_REF = 'latest';
   var REQUESTED_REF = 'latest';
+  var GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/' + CONTENT_REPO + '/';
+  var GITHUB_RAW_MAIN_REF = 'main';
   var CONTENT_BASES = [
     'https://fastly.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://quantil.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://gcore.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://testingcf.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
-    'https://cdn.jsdmirror.com/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/'
+    'https://cdn.jsdmirror.com/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
+    // Last resort: GitHub Raw has no x-jsd-version response header. Use main
+    // before a SemVer is known, then pin to the confirmed tag like the CDNs.
+    GITHUB_RAW_BASE + GITHUB_RAW_MAIN_REF + '/'
   ];
   var CONTENT_ACTIVE_INDEX = 0;
   var PINNED_VERSION = '';
@@ -94,13 +99,20 @@
   }
   function pinnedBases() {
     var ref = PINNED_VERSION || (REQUESTED_REF !== 'latest' ? REQUESTED_REF : '');
-    if (!ref) return CONTENT_BASES.slice();
-    return CONTENT_BASES.map(function (b) { return b.replace('@latest/', '@' + ref + '/'); });
+    return CONTENT_BASES.map(function (b) {
+      if (b.indexOf(GITHUB_RAW_BASE) === 0) {
+        return GITHUB_RAW_BASE + (semverValid(ref) ? ref : GITHUB_RAW_MAIN_REF) + '/';
+      }
+      return ref ? b.replace('@latest/', '@' + ref + '/') : b;
+    });
   }
   function requestedPin() { return REQUESTED_REF !== 'latest' ? REQUESTED_REF : ''; }
   function activeBase() { return pinnedBases()[CONTENT_ACTIVE_INDEX]; }
   function baseIndex(base) {
-    var norm = String(base || '').replace(/@[^/]+\//, '@latest/');
+    var value = String(base || '');
+    var norm = value.indexOf(GITHUB_RAW_BASE) === 0
+      ? GITHUB_RAW_BASE + GITHUB_RAW_MAIN_REF + '/'
+      : value.replace(/@[^/]+\//, '@latest/');
     var i = CONTENT_BASES.indexOf(norm);
     return i >= 0 ? i : 0;
   }
@@ -507,7 +519,10 @@
         settled = true; stopAll();
         var idx = baseIndex(base);
         if (idx !== CONTENT_ACTIVE_INDEX) {
-          console.warn('[题库内容] 内容源已回退到 ' + base.replace(/^https:\/\//, '').replace(/\/gh\/.*/, ''));
+          var sourceLabel = base.indexOf(GITHUB_RAW_BASE) === 0
+            ? 'raw.githubusercontent.com'
+            : base.replace(/^https:\/\//, '').replace(/\/gh\/.*/, '');
+          console.warn('[题库内容] 内容源已回退到 ' + sourceLabel);
           CONTENT_ACTIVE_INDEX = idx;
         }
         if (!opts.disableCache) cachePut(s, data);
