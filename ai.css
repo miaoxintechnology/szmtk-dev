@@ -3102,6 +3102,7 @@ body {
     .trajectory-tag.is-context { color: #167985; background: rgba(35, 163, 174, .12); }
     .trajectory-tag.is-reasoning { color: var(--amber); background: var(--amber-soft); }
     .trajectory-tag.is-output { color: var(--blue); background: color-mix(in srgb, var(--blue) 13%, transparent); }
+    .trajectory-tag.is-assistant { color: var(--blue); background: linear-gradient(90deg, var(--amber-soft), color-mix(in srgb, var(--blue) 13%, transparent)); }
     .trajectory-tag.is-error { color: var(--warn); background: var(--warn-soft); }
     .trajectory-tag.is-model { color: var(--text-2); background: color-mix(in srgb, var(--text-3) 14%, transparent); }
     html[data-theme="dark"] .trajectory-tag.is-user { color: #86d9b2; background: rgba(86, 200, 152, .13); }
@@ -3379,6 +3380,7 @@ body {
     .trajectory-timeline-cell.is-context { background: #2e9fa8; opacity: .9; }
     .trajectory-timeline-cell.is-reasoning { background: var(--amber); opacity: .92; }
     .trajectory-timeline-cell.is-output { background: #e07b67; opacity: 1; }
+    .trajectory-timeline-cell.is-assistant { background: linear-gradient(90deg, var(--amber), #e07b67 48%, var(--blue)); opacity: 1; }
     .trajectory-timeline-cell.is-tool { background: #8b5cf6; opacity: 1; }
     .trajectory-timeline-cell.is-model { background: var(--text-3); opacity: .78; }
     .trajectory-timeline-cell.is-error, .trajectory-timeline-cell.is-error:hover { background: var(--trajectory-error-block); opacity: 1; box-shadow: none; min-width: 10px; }

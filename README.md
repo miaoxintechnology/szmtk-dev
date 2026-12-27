@@ -8,7 +8,7 @@
 index.html                    页面骨架
 style.css                     样式
 app.js                        交互逻辑
-agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v4 session log，可导出）
+agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v6 session log，可导出 ZIP）
 ai.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
 ai.js                         AI 页面脚本（模型选择、思考滑条、对话、轨迹、偏好、背景动画）
 image-viewer.css              新版图片查看器样式
@@ -24,7 +24,7 @@ vendor/
   dsh-codex-effort-slider/    DSH Codex 式思考强度滑条的改编来源（MIT，许可证见目录内 LICENSE）
   highlight.js/               highlight.js 11.13.0（BSD-3-Clause），AI 页代码块语法高亮
   katex/                      KaTeX 公式引擎及字体
-  lz-string/                  lz-string 1.5.0（MIT），仅用于解码旧 v3 压缩日志并迁移到可读的 v4
+  lz-string/                  lz-string 1.5.0（MIT），仅用于解码旧 v3 压缩日志并迁移到可读的 v6
   markdown-it/                Markdown 渲染器
   markdown-it-plugins/        脚注、定义列表、缩写、上下标、高亮、插入与任务列表扩展（各自许可证随文件提供）
 fonts/
@@ -37,5 +37,7 @@ package.json                  启动脚本与依赖版本
 serve.py                      本地服务器（Python）
 serve.mjs                     本地服务器（Node.js）
 start.bat                     Windows 启动脚本
+AGENTS.md                     给接手 AI 的强制开发规则与操作经验
+miaoxintechnology-szmtk-开发与维护说明.md  给人类开发者的详细开发与维护说明
 README.md                     本文件
 ```

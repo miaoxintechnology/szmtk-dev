@@ -52,7 +52,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.0';
+      var AI_VERSION = window.ZBAIVersion || '0.0.3';
       var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
@@ -97,7 +97,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var STALE_REQUEST = { aiStaleRequest: true };
       var DEFAULT_WORKSPACE_ID = 'default';
       var UNCATEGORIZED_WORKSPACE_ID = 'uncategorized';
-      var HISTORY_KEY = 'zhibank_ai_history_v4';
+      var HISTORY_KEY = 'zhibank_ai_history_v6';
+      var HISTORY_V5_KEY = 'zhibank_ai_history_v5';
+      var HISTORY_V4_KEY = 'zhibank_ai_history_v4';
       var HISTORY_V3_KEY = 'zhibank_ai_history_v3';
       var HISTORY_V2_KEY = 'zhibank_ai_history_v2';
       var LEGACY_HISTORY_KEY = 'zhibank_ai_history_v1';
@@ -105,7 +107,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var HISTORY_IDB_VERSION = 1;
       var HISTORY_IDB_STORE = 'history';
       var HISTORY_IDB_RECORD_KEY = 'current';
-      var HISTORY_VERSION = 4;
+      var HISTORY_VERSION = 6;
+      var AI_PROVIDER = 'deepseek-official';
+      var AI_MAX_TOKENS = 32768;
+      var AI_HISTORY_SURFACE_TYPES = ['user/message', 'system/message', 'assistant/message'];
       var LEGACY_COMPRESSED_PREFIX = 'ZB3:';
       var chat = { busy: false, generation: 0, activeId: null, turn: null };
       var conversations = [];
@@ -261,7 +266,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return count <= 9007199254740991 ? count : null;
       }
 
-      function normalizeStoredUsage(raw) {
+      function normalizeStoredUsageV5(raw) {
         if (!isHistoryObject(raw)) return null;
         var input = normalizeTokenCount(raw.inputTokens);
         var output = normalizeTokenCount(raw.outputTokens);
@@ -280,6 +285,20 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return usage;
       }
 
+      // DSH TokenUsage counts are disjoint: inputTokens is uncached input only.
+      function normalizeStoredUsage(raw) {
+        if (!isHistoryObject(raw)) return null;
+        var usage = {};
+        ['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'].forEach(function (key) {
+          var value = normalizeTokenCount(raw[key]);
+          if (value === null) return;
+          if ((key === 'cacheWriteTokens' || key === 'reasoningTokens') && value === 0) return;
+          usage[key] = value;
+        });
+        if (usage.inputTokens === undefined && usage.outputTokens === undefined && usage.totalTokens === undefined) return null;
+        return usage;
+      }
+
       function normalizeUsageFromResult(raw) {
         if (!isHistoryObject(raw)) return null;
         var input = normalizeTokenCount(raw.prompt_tokens !== undefined ? raw.prompt_tokens : raw.input_tokens);
@@ -290,8 +309,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
         if ((input || 0) + (output || 0) <= 0) return null;
         var usage = {};
-        if (input !== null) usage.inputTokens = input;
-        if (output !== null) usage.outputTokens = output;
         var promptDetails = isHistoryObject(raw.prompt_tokens_details) ? raw.prompt_tokens_details : null;
         var completionDetails = isHistoryObject(raw.completion_tokens_details) ? raw.completion_tokens_details : null;
         var cacheRead = normalizeTokenCount(raw.prompt_cache_hit_tokens);
@@ -301,6 +318,16 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           cacheWrite = normalizeTokenCount(promptDetails.cache_creation_input_tokens);
         }
         if (cacheWrite === null && promptDetails) cacheWrite = normalizeTokenCount(promptDetails.cache_write_tokens);
+        if (cacheRead === null) cacheRead = 0;
+        if (cacheWrite === null) cacheWrite = 0;
+        if (input !== null) {
+          // DeepSeek's prompt_tokens folds cache hits into the total; DSH keeps them separate.
+          var uncachedInput = Math.max(0, input - cacheRead - cacheWrite);
+          usage.inputTokens = uncachedInput;
+          if (uncachedInput + cacheRead + cacheWrite <= 0) return null;
+        }
+        if (output !== null) usage.outputTokens = output;
+        if (total !== null) usage.totalTokens = total;
         var reasoning = normalizeTokenCount(raw.reasoning_tokens);
         if (reasoning === null && completionDetails) reasoning = normalizeTokenCount(completionDetails.reasoning_tokens);
         if (cacheRead !== null) usage.cacheReadTokens = cacheRead;
@@ -312,7 +339,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function usageTotalTokens(usage) {
         if (!isHistoryObject(usage)) return 0;
         if (typeof usage.totalTokens === 'number') return usage.totalTokens;
-        return (usage.inputTokens || 0) + (usage.outputTokens || 0);
+        return (usage.inputTokens || 0) + (usage.cacheReadTokens || 0) + (usage.cacheWriteTokens || 0) + (usage.outputTokens || 0);
       }
 
       function getAiModel(id) {
@@ -714,7 +741,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function buildAIRequestOptions(modelId, reasoningEffort) {
         var options = {
           model: modelId,
-          max_tokens: 32768,
+          max_tokens: AI_MAX_TOKENS,
           thinking: { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' },
           stream_options: { include_usage: true }
         };
@@ -726,16 +753,32 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return !!value && typeof value === 'object' && !Array.isArray(value);
       }
 
+      function normalizeLlmFailure(raw) {
+        if (!isHistoryObject(raw) || typeof raw.message !== 'string' || !raw.message) return null;
+        var failure = { message: raw.message };
+        if (typeof raw.code === 'string' && raw.code) failure.code = raw.code;
+        if (typeof raw.status === 'number' && isFinite(raw.status)) failure.status = raw.status;
+        if (typeof raw.providerRetryAfterMs === 'number' && isFinite(raw.providerRetryAfterMs) && raw.providerRetryAfterMs > 0) {
+          failure.providerRetryAfterMs = raw.providerRetryAfterMs;
+        }
+        if (typeof raw.requestId === 'string' && raw.requestId) failure.requestId = raw.requestId;
+        if (typeof raw.traceId === 'string' && raw.traceId) failure.traceId = raw.traceId;
+        if (typeof raw.offloadImages === 'number' && Number.isInteger(raw.offloadImages) && raw.offloadImages >= 0) failure.offloadImages = raw.offloadImages;
+        return failure;
+      }
+
       function normalizeTurnEndReason(reason) {
         if (!isHistoryObject(reason)) return null;
         if (reason.kind === 'completed' || reason.kind === 'max-tokens') return { kind: reason.kind };
-        if (reason.kind !== 'error' || !isHistoryObject(reason.error) || typeof reason.error.message !== 'string') return null;
-        var error = { message: reason.error.message };
-        if (typeof reason.error.code === 'string' && reason.error.code) error.code = reason.error.code;
+        if (reason.kind !== 'error') return null;
+        var error = normalizeLlmFailure(reason.error);
+        if (!error) return null;
         return { kind: 'error', error: error };
       }
 
-      function normalizeConversationEvents(rawEvents) {
+      // v2-v4 used the flat assistant/message shape and had no step boundaries.
+      // This strict reader is kept only as the input gate for upgrading old logs.
+      function normalizeLegacyConversationEvents(rawEvents) {
         if (!Array.isArray(rawEvents) || !rawEvents.length) return null;
         var events = [];
         for (var index = 0; index < rawEvents.length; index++) {
@@ -775,7 +818,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             if (typeof data.decodeMs === 'number' && isFinite(data.decodeMs) && data.decodeMs >= 0) clean.decodeMs = data.decodeMs;
             if (typeof data.finishReason === 'string' && data.finishReason) clean.finishReason = data.finishReason;
             if (event.type === 'assistant/message') {
-              var usage = normalizeStoredUsage(data.usage);
+              var usage = normalizeStoredUsageV5(data.usage);
               if (usage) clean.usage = usage;
             }
           } else if (event.type === 'model/switch') {
@@ -825,68 +868,802 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return events;
       }
 
+      function upgradeLegacyConversationEvents(events) {
+        var upgraded = [];
+        var currentTurn = 0;
+        var currentStep = 0;
+        var stepOpen = false;
+        var stepAssistantSeen = false;
+        var currentModel = DEFAULT_AI_MODEL;
+        var currentEffort = DEFAULT_AI_REASONING_EFFORT;
+        var lastHeaderSignature = '';
+
+        function put(type, time, data, surface) {
+          var event = { type: type, seq: upgraded.length, time: time, data: data };
+          if (surface) event.surfaceOp = 'append';
+          upgraded.push(event);
+          return event;
+        }
+        function closeStep(time) {
+          if (!stepOpen) return;
+          put('step/end', time, { turn: currentTurn, step: currentStep });
+          stepOpen = false;
+        }
+        function openStep(turn, step, time) {
+          if (stepOpen) closeStep(time);
+          currentTurn = turn;
+          currentStep = step;
+          put('step/start', time, { turn: turn, step: step });
+          stepOpen = true;
+          stepAssistantSeen = false;
+        }
+        function assistantId(prefix, seq) { return prefix + '-' + seq; }
+
+        events.forEach(function (event) {
+          var data = event.data || {};
+          if (event.type === 'turn/start') {
+            if (stepOpen) closeStep(event.time);
+            var turnStart = { turn: data.turn };
+            if (data.timed === true) turnStart.timed = true;
+            put('turn/start', event.time, turnStart);
+            openStep(data.turn, 1, event.time);
+            return;
+          }
+          if (event.type === 'request/config') {
+            currentModel = data.model;
+            currentEffort = data.reasoningEffort;
+            var config = { provider: AI_PROVIDER, model: data.model, maxTokens: AI_MAX_TOKENS, reasoningEffort: data.reasoningEffort };
+            var signature = JSON.stringify(config);
+            if (signature !== lastHeaderSignature) {
+              put('request/header', event.time, {
+                header: { config: config },
+                reason: lastHeaderSignature ? 'change' : 'initial'
+              });
+              var modelInfo = getAiModel(data.model);
+              put('request/context', event.time, {
+                provider: AI_PROVIDER,
+                model: data.model,
+                contextWindow: modelInfo.contextWindow
+              });
+              lastHeaderSignature = signature;
+            }
+            return;
+          }
+          // DSH does not have a separate context-injection event: the model-visible
+          // history is derived from the user/assistant messages in this same log.
+          if (event.type === 'context/inject') return;
+          if (event.type === 'system/message') {
+            if (!stepOpen) openStep(data.turn || currentTurn, 1, event.time);
+            put('system/message', event.time, {
+              turn: data.turn,
+              step: currentStep || 1,
+              message: {
+                role: 'system',
+                content: [{ type: 'text', text: data.text }],
+                source: { kind: 'system-prompt' },
+                id: assistantId('msg-legacy-system', event.seq)
+              }
+            }, true);
+            return;
+          }
+          if (event.type === 'user/message') {
+            var userData = {
+              role: 'user',
+              content: [{ type: 'text', text: data.content }],
+              source: { kind: 'user' },
+              id: assistantId('msg-legacy-user', event.seq)
+            };
+            if (data.timeKnown === false) userData.timeKnown = false;
+            put('user/message', event.time, userData, true);
+            return;
+          }
+          if (event.type === 'model/switch') {
+            var effort = getAiEffort(currentEffort) ? currentEffort : DEFAULT_AI_REASONING_EFFORT;
+            put('model/selection', event.time, { provider: AI_PROVIDER, model: data.to, reasoningEffort: effort });
+            return;
+          }
+          if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            if (!stepOpen || stepAssistantSeen) {
+              var turnNumber = currentTurn;
+              var nextStep = currentStep + 1;
+              if (!stepOpen && data.turn) {
+                turnNumber = data.turn;
+                nextStep = 1;
+              }
+              openStep(turnNumber, nextStep, event.time);
+            }
+            var attempt = event.type === 'assistant/attempt';
+            var blocks = [];
+            if (typeof data.reasoning === 'string' && data.reasoning) blocks.push({ type: 'reasoning', text: data.reasoning });
+            if (typeof data.content === 'string' && data.content) blocks.push({ type: 'text', text: data.content });
+            var modelId = getAiModel(currentModel) ? currentModel : DEFAULT_AI_MODEL;
+            var assistantData = {
+              turn: currentTurn,
+              step: currentStep,
+              message: {
+                role: 'assistant',
+                content: blocks,
+                source: { kind: 'model', provider: AI_PROVIDER, model: modelId },
+                id: assistantId(attempt ? 'msg-legacy-attempt' : 'msg-legacy-assistant', event.seq)
+              }
+            };
+            if (data.timeKnown === false) assistantData.timeKnown = false;
+            if (data.finishReason) assistantData.finishReason = data.finishReason;
+            var timing = {};
+            if (typeof data.reasoningMs === 'number' && isFinite(data.reasoningMs) && data.reasoningMs >= 0) timing.reasoningMs = data.reasoningMs;
+            if (typeof data.decodeMs === 'number' && isFinite(data.decodeMs) && data.decodeMs >= 0) timing.decodeMs = data.decodeMs;
+            if (Object.keys(timing).length) assistantData.timing = timing;
+            if (!attempt && data.usage) assistantData.usage = data.usage;
+            put(event.type, event.time, assistantData, !attempt);
+            stepAssistantSeen = true;
+            return;
+          }
+          if (event.type === 'llm/retry') {
+            var retryData = JSON.parse(JSON.stringify(data));
+            retryData.provider = AI_PROVIDER;
+            retryData.policyKey = 'normal';
+            put('llm/retry', event.time, retryData);
+            return;
+          }
+          if (event.type === 'llm/retry-started') {
+            put('llm/retry-started', event.time, { retryId: data.retryId, turn: data.turn, step: data.step, retry: data.retry });
+            return;
+          }
+          if (event.type === 'turn/end') {
+            if (stepOpen) closeStep(event.time);
+            put('turn/end', event.time, JSON.parse(JSON.stringify(data)));
+          }
+        });
+        if (stepOpen) closeStep(events.length ? events[events.length - 1].time : Date.now());
+        return upgraded;
+      }
+
+      // v5 stores the same kind of turn/step boundaries and role messages as a
+      // DSH session. Only fields this page understands are persisted.
+      function historyBlockText(blocks, blockType) {
+        if (!Array.isArray(blocks)) return '';
+        return blocks.filter(function (block) {
+          return block && block.type === blockType && typeof block.text === 'string';
+        }).map(function (block) { return block.text; }).join('');
+      }
+
+      function historySystemText(data) {
+        return data && data.message ? historyBlockText(data.message.content, 'text') : '';
+      }
+
+      function historyUserText(data) {
+        if (!data) return '';
+        if (Array.isArray(data.content)) return historyBlockText(data.content, 'text');
+        return typeof data.content === 'string' ? data.content : '';
+      }
+
+      function historyAssistantParts(data) {
+        var blocks = data && data.message && Array.isArray(data.message.content) ? data.message.content : [];
+        return { reasoning: historyBlockText(blocks, 'reasoning'), content: historyBlockText(blocks, 'text') };
+      }
+
+      function historyTiming(data) {
+        if (!data || !isHistoryObject(data.timing)) return {};
+        var timing = {};
+        ['reasoningMs', 'decodeMs'].forEach(function (key) {
+          var value = data.timing[key];
+          if (typeof value === 'number' && isFinite(value) && value >= 0) timing[key] = value;
+        });
+        return timing;
+      }
+
+      function normalizeHistoryFinishReason(value) {
+        if (typeof value === 'string' && value) {
+          if (value === 'stop') return { kind: 'stop' };
+          if (value === 'length' || value === 'max_tokens' || value === 'max-tokens') return { kind: 'max-tokens' };
+          if (value === 'tool_calls' || value === 'tool-calls') return { kind: 'tool-calls' };
+          return { kind: value };
+        }
+        if (!isHistoryObject(value) || typeof value.kind !== 'string' || !value.kind) return null;
+        var finish = { kind: value.kind };
+        if (value.kind === 'max-tokens' && typeof value.maxTokens === 'number' && Number.isFinite(value.maxTokens) && value.maxTokens > 0) {
+          finish.maxTokens = value.maxTokens;
+        }
+        if ((value.kind === 'aborted' || value.kind === 'error') && isHistoryObject(value.failure)) {
+          var failure = normalizeLlmFailure(value.failure);
+          if (failure) finish.failure = failure;
+        }
+        return finish;
+      }
+
+      function historyFinishReasonKind(value) {
+        var finish = normalizeHistoryFinishReason(value);
+        return finish ? finish.kind : '';
+      }
+
+      function historySystemPrompt(event) {
+        return event && event.type === 'system/message' && event.data ? historySystemText(event.data) : '';
+      }
+
+      // DSH ReplayEnvelope: response-level adapter metadata is opaque and
+      // optional. Only JSON values survive; the AI client currently provides
+      // response metadata but no per-block provider replay payload.
+      function normalizeReplayState(raw) {
+        if (!isHistoryObject(raw) || !Object.prototype.hasOwnProperty.call(raw, 'response')) return null;
+        try {
+          var responseText = JSON.stringify(raw.response);
+          if (responseText === undefined) return null;
+          var state = { response: JSON.parse(responseText) };
+          if (raw.blocks !== undefined) {
+            if (!Array.isArray(raw.blocks)) return null;
+            var blocksText = JSON.stringify(raw.blocks);
+            if (blocksText === undefined) return null;
+            state.blocks = JSON.parse(blocksText);
+          }
+          return state;
+        } catch (error) {
+          return null;
+        }
+      }
+
+      function replayStateFromResult(result) {
+        if (!isHistoryObject(result)) return null;
+        var response = {};
+        if (typeof result.id === 'string' && result.id) response.id = result.id;
+        if (typeof result.object === 'string' && result.object) response.object = result.object;
+        if (typeof result.created === 'number' && isFinite(result.created)) response.created = result.created;
+        if (typeof result.model === 'string' && result.model) response.model = result.model;
+        if (typeof result.system_fingerprint === 'string' && result.system_fingerprint) {
+          response.system_fingerprint = result.system_fingerprint;
+        }
+        var choice = result.choices && result.choices[0];
+        if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) {
+          response.finish_reason = choice.finish_reason;
+        }
+        if (!Object.keys(response).length) return null;
+        return normalizeReplayState({ response: response });
+      }
+
+      function createAssistantHistoryData(turnNumber, step, modelId, reasoning, content, options) {
+        options = options || {};
+        var blocks = [];
+        if (reasoning) blocks.push({ type: 'reasoning', text: reasoning });
+        if (content) blocks.push({ type: 'text', text: content });
+        var data = {
+          turn: turnNumber,
+          step: step,
+          message: {
+            role: 'assistant',
+            content: blocks,
+            source: {
+              kind: 'model',
+              provider: AI_PROVIDER,
+              model: getAiModel(modelId) ? modelId : DEFAULT_AI_MODEL
+            },
+            id: options.id || newId('msg')
+          }
+        };
+        if (options.replayState) {
+          var replayState = normalizeReplayState(options.replayState);
+          if (replayState) data.message.source.replayState = replayState;
+        }
+        if (options.timeKnown === false) data.timeKnown = false;
+        var finishReason = normalizeHistoryFinishReason(options.finishReason);
+        if (finishReason) data.finishReason = finishReason;
+        var timing = {};
+        if (options.timing && typeof options.timing.reasoningMs === 'number' && isFinite(options.timing.reasoningMs) && options.timing.reasoningMs >= 0) {
+          timing.reasoningMs = options.timing.reasoningMs;
+        }
+        if (options.timing && typeof options.timing.decodeMs === 'number' && isFinite(options.timing.decodeMs) && options.timing.decodeMs >= 0) {
+          timing.decodeMs = options.timing.decodeMs;
+        }
+        if (Object.keys(timing).length) data.timing = timing;
+        if (options.usage && options.attempt !== true) data.usage = options.usage;
+        return data;
+      }
+
+      function historyRequestConfig(data) {
+        var config = data && data.header && data.header.config;
+        return config ? { provider: config.provider, model: config.model, reasoningEffort: config.reasoningEffort, maxTokens: config.maxTokens } : null;
+      }
+
+      function normalizeHistoryContentBlocks(rawBlocks, allowEmpty) {
+        if (!Array.isArray(rawBlocks)) return null;
+        var blocks = [];
+        for (var i = 0; i < rawBlocks.length; i++) {
+          var block = rawBlocks[i];
+          if (!isHistoryObject(block) || (block.type !== 'reasoning' && block.type !== 'text') || typeof block.text !== 'string') return null;
+          if (!block.text) continue;
+          blocks.push({ type: block.type, text: block.text });
+        }
+        if (!blocks.length && allowEmpty !== true) return null;
+        return blocks;
+      }
+
+      function normalizeHistoryTextBlocks(rawBlocks, allowEmpty) {
+        var blocks = normalizeHistoryContentBlocks(rawBlocks, allowEmpty);
+        if (!blocks) return null;
+        for (var i = 0; i < blocks.length; i++) if (blocks[i].type !== 'text') return null;
+        return blocks;
+      }
+
+      function normalizeV5UserMessage(data) {
+        if (!isHistoryObject(data) || data.role !== 'user' || typeof data.id !== 'string' || !data.id
+          || !isHistoryObject(data.source) || typeof data.source.kind !== 'string' || !data.source.kind) return null;
+        var blocks = normalizeHistoryTextBlocks(data.content, true);
+        if (!blocks) return null;
+        var clean = {
+          role: 'user',
+          content: blocks,
+          source: { kind: data.source.kind },
+          id: data.id
+        };
+        if (data.timeKnown === false) clean.timeKnown = false;
+        return clean;
+      }
+
+      function normalizeV5SystemMessage(data) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0 || !isHistoryObject(data.message)) return null;
+        var message = data.message;
+        if (message.role !== 'system' || typeof message.id !== 'string' || !message.id
+          || !isHistoryObject(message.source) || message.source.kind !== 'system-prompt') return null;
+        var blocks = normalizeHistoryTextBlocks(message.content, true);
+        if (!blocks) return null;
+        return {
+          turn: data.turn,
+          step: data.step,
+          message: { role: 'system', content: blocks, source: { kind: 'system-prompt' }, id: message.id }
+        };
+      }
+
+      function normalizeV5AssistantData(data, isAttempt) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0 || !isHistoryObject(data.message)) return null;
+        var message = data.message;
+        if (message.role !== 'assistant' || typeof message.id !== 'string' || !message.id
+          || !isHistoryObject(message.source) || message.source.kind !== 'model'
+          || typeof message.source.provider !== 'string' || !message.source.provider
+          || typeof message.source.model !== 'string' || !getAiModel(message.source.model)) return null;
+        var blocks = normalizeHistoryContentBlocks(message.content, isAttempt === true);
+        if (!blocks) return null;
+        var clean = {
+          turn: data.turn,
+          step: data.step,
+          message: {
+            role: 'assistant',
+            content: blocks,
+            source: { kind: 'model', provider: message.source.provider, model: message.source.model },
+            id: message.id
+          }
+        };
+        if (data.timeKnown === false) clean.timeKnown = false;
+        if (typeof data.finishReason === 'string' && data.finishReason) clean.finishReason = data.finishReason;
+        var timing = historyTiming(data);
+        if (Object.keys(timing).length) clean.timing = timing;
+        if (!isAttempt) {
+          var usage = normalizeStoredUsageV5(data.usage);
+          if (usage) clean.usage = usage;
+        }
+        return clean;
+      }
+
+      function normalizeV5RequestHeader(data) {
+        if (!isHistoryObject(data) || !isHistoryObject(data.header) || !isHistoryObject(data.header.config)) return null;
+        var config = data.header.config;
+        if (typeof config.provider !== 'string' || !config.provider
+          || !getAiModel(config.model) || !getAiEffort(config.reasoningEffort)
+          || ['initial', 'resume', 'change', 'series'].indexOf(data.reason) < 0) return null;
+        var cleanConfig = { provider: config.provider, model: config.model, reasoningEffort: config.reasoningEffort };
+        if (typeof config.maxTokens === 'number' && isFinite(config.maxTokens) && config.maxTokens > 0) cleanConfig.maxTokens = config.maxTokens;
+        return { header: { config: cleanConfig }, reason: data.reason };
+      }
+
+      function normalizeV5RequestContext(data) {
+        if (!isHistoryObject(data) || typeof data.provider !== 'string' || !data.provider
+          || !getAiModel(data.model)) return null;
+        var clean = { provider: data.provider, model: data.model };
+        if (typeof data.contextWindow === 'number' && isFinite(data.contextWindow) && data.contextWindow > 0) clean.contextWindow = data.contextWindow;
+        return clean;
+      }
+
+      function normalizeV5ModelSelection(data) {
+        if (!isHistoryObject(data) || typeof data.provider !== 'string' || !data.provider || !getAiModel(data.model)) return null;
+        var clean = { provider: data.provider, model: data.model };
+        if (data.reasoningEffort !== undefined) {
+          if (!getAiEffort(data.reasoningEffort)) return null;
+          clean.reasoningEffort = data.reasoningEffort;
+        }
+        return clean;
+      }
+
+      function normalizeV5Retry(data) {
+        if (!isHistoryObject(data) || typeof data.retryId !== 'string' || !data.retryId || data.mode !== 'normal'
+          || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0
+          || !Number.isInteger(data.retry) || data.retry < 1
+          || !Number.isInteger(data.maxRetries) || data.maxRetries < 0
+          || typeof data.delayMs !== 'number' || !isFinite(data.delayMs) || data.delayMs < 0
+          || !isHistoryObject(data.failure) || typeof data.failure.code !== 'string' || !data.failure.code
+          || typeof data.failure.message !== 'string') return null;
+        var failure = { code: data.failure.code, message: data.failure.message };
+        if (typeof data.failure.status === 'number' && isFinite(data.failure.status)) failure.status = data.failure.status;
+        if (typeof data.failure.providerRetryAfterMs === 'number' && isFinite(data.failure.providerRetryAfterMs) && data.failure.providerRetryAfterMs > 0) {
+          failure.providerRetryAfterMs = data.failure.providerRetryAfterMs;
+        }
+        return {
+          retryId: data.retryId,
+          turn: data.turn,
+          step: data.step,
+          provider: typeof data.provider === 'string' && data.provider ? data.provider : AI_PROVIDER,
+          mode: 'normal',
+          policyKey: typeof data.policyKey === 'string' && data.policyKey ? data.policyKey : 'normal',
+          retry: data.retry,
+          maxRetries: data.maxRetries,
+          delayMs: data.delayMs,
+          failure: failure
+        };
+      }
+
+      // v5 validation is frozen here so existing v5 snapshots can be read and
+      // upgraded to the DSH-aligned v6 shape without changing their meaning.
+      function normalizeConversationEventsV5(rawEvents) {
+        if (!Array.isArray(rawEvents) || !rawEvents.length) return null;
+        var events = [];
+        for (var index = 0; index < rawEvents.length; index++) {
+          var event = rawEvents[index];
+          if (!isHistoryObject(event) || event.seq !== index || typeof event.type !== 'string'
+            || normalizeMessageTime(event.time) === null || !isHistoryObject(event.data)) return null;
+          var data = event.data;
+          var clean;
+          if (event.type === 'turn/start') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            clean = { turn: data.turn };
+            if (data.timed === true) clean.timed = true;
+          } else if (event.type === 'turn/end') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            var reason = normalizeTurnEndReason(data.reason);
+            if (!reason) return null;
+            clean = { turn: data.turn, reason: reason };
+          } else if (event.type === 'step/start' || event.type === 'step/end') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0 || !Number.isInteger(data.step) || data.step <= 0) return null;
+            clean = { turn: data.turn, step: data.step };
+          } else if (event.type === 'request/header') {
+            clean = normalizeV5RequestHeader(data);
+            if (!clean) return null;
+          } else if (event.type === 'request/context') {
+            clean = normalizeV5RequestContext(data);
+            if (!clean) return null;
+          } else if (event.type === 'model/selection') {
+            clean = normalizeV5ModelSelection(data);
+            if (!clean) return null;
+          } else if (event.type === 'system/message') {
+            clean = normalizeV5SystemMessage(data);
+            if (!clean) return null;
+          } else if (event.type === 'user/message') {
+            clean = normalizeV5UserMessage(data);
+            if (!clean) return null;
+          } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            clean = normalizeV5AssistantData(data, event.type === 'assistant/attempt');
+            if (!clean) return null;
+          } else if (event.type === 'llm/retry') {
+            clean = normalizeV5Retry(data);
+            if (!clean) return null;
+          } else if (event.type === 'llm/retry-started') {
+            if (typeof data.retryId !== 'string' || !data.retryId
+              || !Number.isInteger(data.turn) || data.turn <= 0
+              || !Number.isInteger(data.step) || data.step <= 0
+              || !Number.isInteger(data.retry) || data.retry < 1) return null;
+            clean = { retryId: data.retryId, turn: data.turn, step: data.step, retry: data.retry };
+          } else {
+            return null;
+          }
+          var normalizedEvent = { type: event.type, seq: event.seq, time: event.time, data: clean };
+          if (AI_HISTORY_SURFACE_TYPES.indexOf(event.type) >= 0) normalizedEvent.surfaceOp = 'append';
+          events.push(normalizedEvent);
+        }
+        return events;
+      }
+
+      function upgradeV5UsageToV6(raw) {
+        var old = normalizeStoredUsageV5(raw);
+        if (!old) return null;
+        var next = {};
+        if (typeof old.inputTokens === 'number') {
+          next.inputTokens = Math.max(0, old.inputTokens - (old.cacheReadTokens || 0) - (old.cacheWriteTokens || 0));
+        }
+        if (typeof old.outputTokens === 'number') next.outputTokens = old.outputTokens;
+        if (typeof old.cacheReadTokens === 'number') next.cacheReadTokens = old.cacheReadTokens;
+        if (typeof old.cacheWriteTokens === 'number' && old.cacheWriteTokens > 0) next.cacheWriteTokens = old.cacheWriteTokens;
+        if (typeof old.reasoningTokens === 'number' && old.reasoningTokens > 0) next.reasoningTokens = old.reasoningTokens;
+        if (typeof old.totalTokens === 'number') next.totalTokens = old.totalTokens;
+        else if (typeof old.inputTokens === 'number' || typeof old.outputTokens === 'number') next.totalTokens = (old.inputTokens || 0) + (old.outputTokens || 0);
+        return normalizeStoredUsage(next);
+      }
+
+      function upgradeV5ProviderToV6(provider) {
+        return provider === 'deepseek' ? AI_PROVIDER : provider;
+      }
+
+      function upgradeV5SystemSourceToV6(message) {
+        if (!message.source || !Array.isArray(message.source.sections)) {
+          message.source.sections = (message.content || []).map(function (block, index) {
+            return { name: 'zhibank:system-prompt' + (index ? ':' + index : ''), state: 'active', order: index, contentIndex: index };
+          });
+        }
+        return message;
+      }
+
+      function upgradeV5EventsToV6(events) {
+        return events.map(function (event) {
+          var data = JSON.parse(JSON.stringify(event.data));
+          if (event.type === 'request/header') data.header.config.provider = upgradeV5ProviderToV6(data.header.config.provider);
+          if (event.type === 'request/context' || event.type === 'model/selection') data.provider = upgradeV5ProviderToV6(data.provider);
+          if (event.type === 'llm/retry') data.provider = upgradeV5ProviderToV6(data.provider);
+          if (event.type === 'system/message') upgradeV5SystemSourceToV6(data.message);
+          if (event.type === 'user/message' && data.source && data.source.kind === 'user') data.source.kind = 'user';
+          if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            data.message.source.provider = upgradeV5ProviderToV6(data.message.source.provider);
+            if (data.finishReason !== undefined) {
+              var finish = normalizeHistoryFinishReason(data.finishReason);
+              if (finish) data.finishReason = finish; else delete data.finishReason;
+            }
+            if (event.type === 'assistant/message' && data.usage) data.usage = upgradeV5UsageToV6(data.usage);
+          }
+          var upgraded = { type: event.type, seq: event.seq, time: event.time, data: data };
+          if (event.surfaceOp === 'append') upgraded.surfaceOp = 'append';
+          return upgraded;
+        });
+      }
+
+      function normalizeV6UserMessage(data) {
+        if (!isHistoryObject(data) || data.role !== 'user' || typeof data.id !== 'string' || !data.id
+          || !isHistoryObject(data.source) || typeof data.source.kind !== 'string' || !data.source.kind) return null;
+        var blocks = normalizeHistoryTextBlocks(data.content, true);
+        if (!blocks) return null;
+        var source = { kind: data.source.kind };
+        ['rpcId', 'clientTimeZone', 'form'].forEach(function (key) {
+          if (typeof data.source[key] === 'string' && data.source[key]) source[key] = data.source[key];
+        });
+        var clean = { role: 'user', content: blocks, source: source, id: data.id };
+        if (data.timeKnown === false) clean.timeKnown = false;
+        return clean;
+      }
+
+      function normalizeV6SystemMessage(data) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0 || !isHistoryObject(data.message)) return null;
+        var message = data.message;
+        if (message.role !== 'system' || typeof message.id !== 'string' || !message.id
+          || !isHistoryObject(message.source) || message.source.kind !== 'system-prompt'
+          || !Array.isArray(message.source.sections)) return null;
+        var blocks = normalizeHistoryTextBlocks(message.content, true);
+        if (!blocks) return null;
+        var sections = [];
+        for (var i = 0; i < message.source.sections.length; i++) {
+          var section = message.source.sections[i];
+          if (!isHistoryObject(section) || typeof section.name !== 'string' || !section.name) return null;
+          if (section.state === 'active') {
+            if (!Number.isFinite(section.order) || !Number.isInteger(section.contentIndex)
+              || section.contentIndex < 0 || section.contentIndex >= blocks.length) return null;
+            sections.push({ name: section.name, state: 'active', order: section.order, contentIndex: section.contentIndex });
+          } else if (section.state === 'retired') {
+            sections.push({ name: section.name, state: 'retired' });
+          } else return null;
+        }
+        var source = { kind: 'system-prompt' };
+        if (message.source.complete === true) source.complete = true;
+        if (message.source.reset === true) source.reset = true;
+        source.sections = sections;
+        return {
+          turn: data.turn,
+          step: data.step,
+          message: { role: 'system', content: blocks, source: source, id: message.id }
+        };
+      }
+
+      function normalizeV6AssistantData(data, isAttempt) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0 || !isHistoryObject(data.message)) return null;
+        var message = data.message;
+        if (message.role !== 'assistant' || typeof message.id !== 'string' || !message.id
+          || !isHistoryObject(message.source) || message.source.kind !== 'model'
+          || typeof message.source.provider !== 'string' || !message.source.provider
+          || typeof message.source.model !== 'string' || !getAiModel(message.source.model)) return null;
+        var blocks = normalizeHistoryContentBlocks(message.content, isAttempt === true);
+        if (!blocks) return null;
+        var source = { kind: 'model', provider: message.source.provider, model: message.source.model };
+        if (message.source.replayState !== undefined) {
+          var replayState = normalizeReplayState(message.source.replayState);
+          if (!replayState) return null;
+          source.replayState = replayState;
+        }
+        var clean = {
+          turn: data.turn,
+          step: data.step,
+          message: {
+            role: 'assistant',
+            content: blocks,
+            source: source,
+            id: message.id
+          }
+        };
+        if (data.timeKnown === false) clean.timeKnown = false;
+        if (!isAttempt && data.interrupted === true) clean.interrupted = true;
+        if (data.finishReason !== undefined) {
+          var finish = normalizeHistoryFinishReason(data.finishReason);
+          if (!finish) return null;
+          clean.finishReason = finish;
+        }
+        var timing = historyTiming(data);
+        if (Object.keys(timing).length) clean.timing = timing;
+        if (!isAttempt) {
+          var usage = normalizeStoredUsage(data.usage);
+          if (usage) clean.usage = usage;
+        }
+        return clean;
+      }
+
+      function normalizeV6RequestHeader(data) {
+        var clean = normalizeV5RequestHeader(data);
+        if (!clean) return null;
+        if (data.startsSeries === true) clean.startsSeries = true;
+        return clean;
+      }
+
+      function normalizeV6Retry(data) {
+        if (!isHistoryObject(data) || typeof data.retryId !== 'string' || !data.retryId || data.mode !== 'normal'
+          || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0
+          || !Number.isInteger(data.retry) || data.retry < 1
+          || !Number.isInteger(data.maxRetries) || data.maxRetries < 0
+          || typeof data.delayMs !== 'number' || !isFinite(data.delayMs) || data.delayMs < 0) return null;
+        var failure = normalizeLlmFailure(data.failure);
+        if (!failure || !failure.code) return null;
+        return {
+          retryId: data.retryId,
+          turn: data.turn,
+          step: data.step,
+          provider: typeof data.provider === 'string' && data.provider ? data.provider : AI_PROVIDER,
+          mode: 'normal',
+          policyKey: typeof data.policyKey === 'string' && data.policyKey ? data.policyKey : 'normal',
+          retry: data.retry,
+          maxRetries: data.maxRetries,
+          delayMs: data.delayMs,
+          failure: failure
+        };
+      }
+
+      function normalizeConversationEvents(rawEvents) {
+        if (!Array.isArray(rawEvents) || !rawEvents.length) return null;
+        var events = [];
+        for (var index = 0; index < rawEvents.length; index++) {
+          var event = rawEvents[index];
+          if (!isHistoryObject(event) || event.seq !== index || typeof event.type !== 'string'
+            || normalizeMessageTime(event.time) === null || !isHistoryObject(event.data)) return null;
+          var data = event.data;
+          var clean;
+          if (event.type === 'turn/start') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            clean = { turn: data.turn };
+            if (data.timed === true) clean.timed = true;
+          } else if (event.type === 'turn/end') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0) return null;
+            var reason = normalizeTurnEndReason(data.reason);
+            if (!reason) return null;
+            clean = { turn: data.turn, reason: reason };
+          } else if (event.type === 'step/start' || event.type === 'step/end') {
+            if (!Number.isInteger(data.turn) || data.turn <= 0 || !Number.isInteger(data.step) || data.step <= 0) return null;
+            clean = { turn: data.turn, step: data.step };
+          } else if (event.type === 'request/header') {
+            clean = normalizeV6RequestHeader(data);
+            if (!clean) return null;
+          } else if (event.type === 'request/context') {
+            clean = normalizeV5RequestContext(data);
+            if (!clean) return null;
+          } else if (event.type === 'model/selection') {
+            clean = normalizeV5ModelSelection(data);
+            if (!clean) return null;
+          } else if (event.type === 'system/message') {
+            clean = normalizeV6SystemMessage(data);
+            if (!clean) return null;
+          } else if (event.type === 'user/message') {
+            clean = normalizeV6UserMessage(data);
+            if (!clean) return null;
+          } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+            clean = normalizeV6AssistantData(data, event.type === 'assistant/attempt');
+            if (!clean) return null;
+          } else if (event.type === 'llm/retry') {
+            clean = normalizeV6Retry(data);
+            if (!clean) return null;
+          } else if (event.type === 'llm/retry-started') {
+            if (typeof data.retryId !== 'string' || !data.retryId
+              || !Number.isInteger(data.turn) || data.turn <= 0
+              || !Number.isInteger(data.step) || data.step <= 0
+              || !Number.isInteger(data.retry) || data.retry < 1) return null;
+            clean = { retryId: data.retryId, turn: data.turn, step: data.step, retry: data.retry };
+          } else {
+            return null;
+          }
+          var normalizedEvent = { type: event.type, seq: event.seq, time: event.time, data: clean };
+          if (AI_HISTORY_SURFACE_TYPES.indexOf(event.type) >= 0) normalizedEvent.surfaceOp = 'append';
+          events.push(normalizedEvent);
+        }
+        return events;
+      }
+
       function deriveMessagesFromEvents(events) {
         var messages = [];
         var attempts = Object.create(null);
         var assistantsByTurn = Object.create(null);
         var turnStarts = Object.create(null);
-        var turnConfigs = Object.create(null);
-        var turnContexts = Object.create(null);
         var turnPrompts = Object.create(null);
         var hasEarlierPrompt = false;
+        var currentModel = DEFAULT_AI_MODEL;
+        var currentEffort = DEFAULT_AI_REASONING_EFFORT;
         for (var index = 0; index < events.length; index++) {
           var event = events[index];
           var data = event.data;
           if (event.type === 'turn/start') {
             turnStarts[data.turn] = { time: event.time, timed: data.timed === true };
-          } else if (event.type === 'request/config') {
-            turnConfigs[data.turn] = { model: data.model, reasoningEffort: data.reasoningEffort };
+          } else if (event.type === 'request/header') {
+            var headerConfig = historyRequestConfig(data);
+            if (headerConfig && getAiModel(headerConfig.model)) {
+              currentModel = headerConfig.model;
+              if (getAiEffort(headerConfig.reasoningEffort)) currentEffort = headerConfig.reasoningEffort;
+            }
+          } else if (event.type === 'request/context') {
+            if (getAiModel(data.model)) currentModel = data.model;
+          } else if (event.type === 'model/selection') {
+            var previousModelId = currentModel;
+            var previousModelInfo = getAiModel(previousModelId);
+            var nextModelInfo = getAiModel(data.model);
+            if (nextModelInfo) {
+              if (previousModelId !== data.model) {
+                messages.push({
+                  role: 'model-switch',
+                  content: '切换模型 ' + (previousModelInfo ? previousModelInfo.name : previousModelId) + '→' + nextModelInfo.name,
+                  time: event.time,
+                  from: previousModelId,
+                  to: data.model,
+                  fromName: previousModelInfo ? previousModelInfo.name : previousModelId,
+                  toName: nextModelInfo.name
+                });
+              }
+              currentModel = data.model;
+              if (getAiEffort(data.reasoningEffort)) currentEffort = data.reasoningEffort;
+            }
           } else if (event.type === 'system/message') {
-            turnPrompts[data.turn] = { text: data.text, update: hasEarlierPrompt };
+            turnPrompts[data.turn] = { text: historySystemText(data), update: hasEarlierPrompt };
             hasEarlierPrompt = true;
-          } else if (event.type === 'context/inject') {
-            turnContexts[data.turn] = { source: data.source, count: data.count };
           } else if (event.type === 'user/message') {
-            var user = { role: 'user', content: data.content };
+            var user = { role: 'user', content: historyUserText(data) };
             if (data.timeKnown !== false) user.time = event.time;
             messages.push(user);
           } else if (event.type === 'assistant/message') {
-            var assistant = { role: 'assistant', content: data.content, turn: data.turn };
+            var parts = historyAssistantParts(data);
+            var timing = historyTiming(data);
+            var sourceModel = data.message.source && getAiModel(data.message.source.model) ? data.message.source.model : currentModel;
+            var assistant = { role: 'assistant', content: parts.content, turn: data.turn };
             if (data.timeKnown !== false) assistant.time = event.time;
-            assistant.model = turnConfigs[data.turn] ? turnConfigs[data.turn].model : DEFAULT_AI_MODEL;
-            assistant.reasoningEffort = turnConfigs[data.turn] ? turnConfigs[data.turn].reasoningEffort : DEFAULT_AI_REASONING_EFFORT;
-            if (data.reasoning) assistant.reasoning = data.reasoning;
-            if (typeof data.reasoningMs === 'number') assistant.reasoningMs = data.reasoningMs;
-            if (typeof data.decodeMs === 'number') assistant.decodeMs = data.decodeMs;
-            if (data.finishReason) assistant.finishReason = data.finishReason;
+            assistant.model = getAiModel(sourceModel) ? sourceModel : DEFAULT_AI_MODEL;
+            assistant.reasoningEffort = getAiEffort(currentEffort) ? currentEffort : DEFAULT_AI_REASONING_EFFORT;
+            if (parts.reasoning) assistant.reasoning = parts.reasoning;
+            if (typeof timing.reasoningMs === 'number') assistant.reasoningMs = timing.reasoningMs;
+            if (typeof timing.decodeMs === 'number') assistant.decodeMs = timing.decodeMs;
+            if (data.finishReason) assistant.finishReason = historyFinishReasonKind(data.finishReason);
             if (data.usage) assistant.usage = data.usage;
             if (turnPrompts[data.turn]) {
               assistant.systemPrompt = turnPrompts[data.turn].text;
               if (turnPrompts[data.turn].update) assistant.systemPromptUpdate = true;
             }
-            if (turnContexts[data.turn]) assistant.contextInjection = {
-              source: turnContexts[data.turn].source,
-              count: turnContexts[data.turn].count
-            };
             messages.push(assistant);
             assistantsByTurn[data.turn] = assistant;
           } else if (event.type === 'assistant/attempt') {
-            var attempt = { content: data.content };
-            if (data.reasoning) attempt.reasoning = data.reasoning;
-            if (typeof data.reasoningMs === 'number') attempt.reasoningMs = data.reasoningMs;
-            if (data.finishReason) attempt.finishReason = data.finishReason;
+            var attemptParts = historyAssistantParts(data);
+            var attemptTiming = historyTiming(data);
+            var attempt = { content: attemptParts.content };
+            if (attemptParts.reasoning) attempt.reasoning = attemptParts.reasoning;
+            if (typeof attemptTiming.reasoningMs === 'number') attempt.reasoningMs = attemptTiming.reasoningMs;
+            if (typeof attemptTiming.decodeMs === 'number') attempt.decodeMs = attemptTiming.decodeMs;
+            if (data.finishReason) attempt.finishReason = historyFinishReasonKind(data.finishReason);
+            if (data.timeKnown === false) attempt.timeKnown = false;
             attempts[data.turn] = attempt;
-          } else if (event.type === 'model/switch') {
-            var modelSwitch = '切换模型 ' + data.fromName + '→' + data.toName;
-            messages.push({
-              role: 'model-switch',
-              content: modelSwitch,
-              time: event.time,
-              from: data.from,
-              to: data.to,
-              fromName: data.fromName,
-              toName: data.toName
-            });
           } else if (event.type === 'turn/end' && data.reason.kind === 'error') {
             var failedAttempt = attempts[data.turn] || { content: '' };
             var failed = {
@@ -894,14 +1671,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               turn: data.turn,
               content: failedAttempt.content,
               time: event.time,
-              error: { message: data.reason.error.message }
+              error: JSON.parse(JSON.stringify(data.reason.error))
             };
-            failed.model = turnConfigs[data.turn] ? turnConfigs[data.turn].model : DEFAULT_AI_MODEL;
-            failed.reasoningEffort = turnConfigs[data.turn] ? turnConfigs[data.turn].reasoningEffort : DEFAULT_AI_REASONING_EFFORT;
+            failed.model = getAiModel(currentModel) ? currentModel : DEFAULT_AI_MODEL;
+            failed.reasoningEffort = getAiEffort(currentEffort) ? currentEffort : DEFAULT_AI_REASONING_EFFORT;
             failed.turnStatus = 'error';
             var failedStart = turnStarts[data.turn];
             if (failedStart && failedStart.timed) failed.turnDurationMs = Math.max(0, event.time - failedStart.time);
-            if (data.reason.error.code) failed.error.code = data.reason.error.code;
             if (failedAttempt.reasoning) failed.reasoning = failedAttempt.reasoning;
             if (typeof failedAttempt.reasoningMs === 'number') failed.reasoningMs = failedAttempt.reasoningMs;
             if (failedAttempt.finishReason) failed.finishReason = failedAttempt.finishReason;
@@ -910,10 +1686,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               failed.systemPrompt = turnPrompts[data.turn].text;
               if (turnPrompts[data.turn].update) failed.systemPromptUpdate = true;
             }
-            if (turnContexts[data.turn]) failed.contextInjection = {
-              source: turnContexts[data.turn].source,
-              count: turnContexts[data.turn].count
-            };
             messages.push(failed);
             delete attempts[data.turn];
           } else if (event.type === 'turn/end' && data.reason.kind === 'max-tokens') {
@@ -941,6 +1713,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function appendConversationEvent(conversation, type, data, time) {
         if (!Array.isArray(conversation.events)) conversation.events = [];
         var event = { type: type, seq: conversation.events.length, time: time, data: data };
+        if (AI_HISTORY_SURFACE_TYPES.indexOf(type) >= 0) event.surfaceOp = 'append';
         conversation.events.push(event);
         conversation.messages = deriveMessagesFromEvents(conversation.events);
         return event;
@@ -1165,6 +1938,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (!data) {
             var sources = [
               { key: HISTORY_KEY, version: HISTORY_VERSION, compressed: false },
+              { key: HISTORY_V5_KEY, version: 5, compressed: false },
+              { key: HISTORY_V4_KEY, version: 4, compressed: false },
               { key: HISTORY_V3_KEY, version: 3, compressed: true },
               { key: HISTORY_V2_KEY, version: 2, compressed: false },
               { key: LEGACY_HISTORY_KEY, version: 1, compressed: false }
@@ -1189,7 +1964,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           return initialState();
         }
         if (!data) return initialState();
-        var legacyStorage = data.version === 1;
+        var needsUpgrade = data.version !== HISTORY_VERSION;
 
         var loadedWorkspaces = [];
         var seenWorkspaces = Object.create(null);
@@ -1242,7 +2017,19 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         if (Array.isArray(data.conversations)) {
           data.conversations.forEach(function (item) {
             if (!item || typeof item.id !== 'string' || !item.id || seenConversations[item.id]) return;
-            var events = legacyStorage ? migrateLegacyConversationEvents(item) : normalizeConversationEvents(item.events);
+            var events = null;
+            if (data.version === HISTORY_VERSION) {
+              events = normalizeConversationEvents(item.events);
+            } else if (data.version === 5) {
+              var v5Events = normalizeConversationEventsV5(item.events);
+              if (v5Events) events = upgradeV5EventsToV6(v5Events);
+            } else {
+              var legacyEvents = normalizeLegacyConversationEvents(
+                data.version === 1 ? migrateLegacyConversationEvents(item) : item.events
+              );
+              if (legacyEvents) events = upgradeLegacyConversationEvents(legacyEvents);
+              if (events) events = upgradeV5EventsToV6(events);
+            }
             if (!events) return;
             var messages = deriveMessagesFromEvents(events);
             if (!messages.length) return;
@@ -1297,7 +2084,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           activeWorkspaceId: activeWorkspace,
           activeConversationId: activeConversation ? activeConversation.id : null,
           view: view,
-          migratedFromLegacy: legacyStorage,
+          migratedFromLegacy: needsUpgrade,
           migrationKey: sourceKey && sourceKey !== HISTORY_KEY && sourceKey !== HISTORY_IDB_RECORD_KEY ? sourceKey : null,
           sourceKey: sourceKey,
           savedAt: Number(data.savedAt) > 0 ? Number(data.savedAt) : 0
@@ -1324,6 +2111,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function removeLegacyLocalHistoryRecords() {
         try {
+          localStorage.removeItem(HISTORY_V5_KEY);
+          localStorage.removeItem(HISTORY_V4_KEY);
           localStorage.removeItem(HISTORY_V3_KEY);
           localStorage.removeItem(HISTORY_V2_KEY);
           localStorage.removeItem(LEGACY_HISTORY_KEY);
@@ -1335,6 +2124,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function removeAllLocalHistoryRecords() {
         try {
           localStorage.removeItem(HISTORY_KEY);
+          localStorage.removeItem(HISTORY_V5_KEY);
+          localStorage.removeItem(HISTORY_V4_KEY);
           localStorage.removeItem(HISTORY_V3_KEY);
           localStorage.removeItem(HISTORY_V2_KEY);
           localStorage.removeItem(LEGACY_HISTORY_KEY);
@@ -1458,7 +2249,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var record = value.schemaVersion === 1 && value.history && typeof value.history === 'object'
           ? value.history
           : value;
-        if (!record || record.version !== HISTORY_VERSION || !Array.isArray(record.workspaces) || !Array.isArray(record.conversations)) return null;
+        if (!record || !Number.isInteger(record.version) || record.version < 1 || record.version > HISTORY_VERSION
+          || !Array.isArray(record.workspaces) || !Array.isArray(record.conversations)) return null;
         return record;
       }
 
@@ -1527,11 +2319,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             var indexedSavedAt = Number(dbValue && dbValue.savedAt) || Number(indexedRecord.savedAt) || 0;
             // IndexedDB 主存储成功后 localStorage 会被清空；若它再次出现，只可能是 IDB 不可用期间
             // 的回退写入。带 savedAt 且确实更新的本地记录优先并补写回 IDB，避免恢复时丢新数据。
-            if (localState.sourceKey === HISTORY_KEY && Number(localState.savedAt) > indexedSavedAt) {
+            if ((localState.sourceKey === HISTORY_KEY || localState.sourceKey === HISTORY_V5_KEY || localState.sourceKey === HISTORY_V4_KEY)
+              && Number(localState.savedAt) > indexedSavedAt) {
               return { state: localState, migrateToIndexedDB: true };
             }
             removeAllLocalHistoryRecords();
-            return { state: readHistoryState(indexedRecord), migrateToIndexedDB: false };
+            var indexedState = readHistoryState(indexedRecord);
+            return { state: indexedState, migrateToIndexedDB: indexedState.migratedFromLegacy === true };
           }
           historyStorageBackend = 'indexeddb';
           return { state: localState, migrateToIndexedDB: !!localState.sourceKey };
@@ -2365,7 +3159,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return wrapper;
       }
 
-      function renderAssistantInjections(element, promptInfo, contextInfo, contextText) {
+      function renderAssistantInjections(element, promptInfo) {
         var host = element.querySelector('.assistant-process');
         if (!host) return;
         var detailHost = host.querySelector('.assistant-process-detail') || host;
@@ -2383,49 +3177,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             body: promptInfo.text
           });
         }
-        if (contextInfo) {
-          appendProcessDisclosure(injections, {
-            icon: 'context',
-            title: '上下文注入',
-            source: '会话历史',
-            summary: contextInfo.count + ' 条历史消息',
-            body: contextText || '这是本会话的第一轮，没有历史消息被注入。'
-          });
-        }
         if (!injections.childNodes.length) injections.remove();
-      }
-
-      function formatHistoryContext(messages) {
-        if (!messages.length) return '这是本会话的第一轮，没有历史消息被注入。';
-        var limit = 20000;
-        var parts = [];
-        var length = 0;
-        var truncated = false;
-        for (var i = 0; i < messages.length; i++) {
-          var message = messages[i];
-          var label = '[' + (i + 1) + '] ' + (message.role === 'user' ? '用户' : '助手');
-          var block = label + '\n' + String(message.content || '');
-          if (length + block.length > limit) {
-            var remaining = Math.max(0, limit - length - label.length - 2);
-            if (remaining > 0) parts.push(label + '\n' + String(message.content || '').slice(0, remaining));
-            truncated = true;
-            break;
-          }
-          parts.push(block);
-          length += block.length + 2;
-        }
-        return parts.join('\n\n') + (truncated ? '\n\n… 仅显示前 20,000 个字符。' : '');
-      }
-
-      function historyBeforeAssistant(conversation, message) {
-        if (!conversation || !Array.isArray(conversation.messages)) return [];
-        var index = conversation.messages.indexOf(message);
-        if (index < 0) return [];
-        var history = conversation.messages.slice(0, index).filter(function (item) {
-          return !item.error && (item.role === 'user' || item.role === 'assistant');
-        });
-        if (history.length && history[history.length - 1].role === 'user') history.pop();
-        return history;
       }
 
       function renderAssistantProcess(element, message, conversation) {
@@ -2470,11 +3222,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var promptInfo = message.systemPrompt
           ? { text: message.systemPrompt, update: message.systemPromptUpdate === true }
           : null;
-        var contextInfo = message.contextInjection || null;
-        if ((promptInfo || contextInfo) && !host.querySelector('.process-injections')) {
-          var contextText = contextInfo ? formatHistoryContext(historyBeforeAssistant(conversation, message)) : '';
-          renderAssistantInjections(element, promptInfo, contextInfo, contextText);
-        }
+        if (promptInfo && !host.querySelector('.process-injections')) renderAssistantInjections(element, promptInfo);
         if (terminal) setAssistantProcessExpanded(element, false);
       }
 
@@ -2551,10 +3299,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var cacheRead = cacheReadKnown ? usage.cacheReadTokens : 0;
         var cacheWrite = usage.cacheWriteTokens || 0;
         var reasoning = usage.reasoningTokens || 0;
-        var cachePercent = cacheReadKnown ? formatCacheHitPercent(cacheRead, input) : null;
+        var cachePercent = cacheReadKnown && input !== null ? formatCacheHitPercent(cacheRead, input + cacheRead + cacheWrite) : null;
         if (cachePercent !== null) appendUsageDetail(details, '缓存命中', cachePercent + '%');
         if (input !== null) {
-          appendUsageDetail(details, '未缓存输入', formatExactTokens(Math.max(0, input - cacheRead - cacheWrite)) + ' tok');
+          appendUsageDetail(details, '未缓存输入', formatExactTokens(input) + ' tok');
         }
         if (cacheRead > 0) appendUsageDetail(details, '缓存读取', formatExactTokens(cacheRead) + ' tok');
         if (cacheWrite > 0) appendUsageDetail(details, '缓存写入', formatExactTokens(cacheWrite) + ' tok');
@@ -2652,7 +3400,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var prompt = '';
         if (!conversation || !Array.isArray(conversation.events)) return prompt;
         conversation.events.forEach(function (event) {
-          if (event.type === 'system/message' && event.data && typeof event.data.text === 'string') prompt = event.data.text;
+          var text = historySystemPrompt(event);
+          if (text) prompt = text;
         });
         return prompt;
       }
@@ -2670,9 +3419,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             stats.turns += 1;
           }
         });
-        stats.steps = buildTrajectoryTurns(conversation).reduce(function (total, turn) {
-          return total + turn.rows.filter(function (row) { return row.stepNumber !== null; }).length;
-        }, 0);
+        stats.steps = (conversation.events || []).filter(function (event) { return event.type === 'step/start'; }).length;
         (conversation.messages || []).forEach(function (message) {
           if (message.role !== 'assistant') return;
           if (!message.error && message.usage) {
@@ -2703,8 +3450,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
         });
         if (stats.decodeMs > 0) stats.speed = stats.decodeTokens / (stats.decodeMs / 1000);
-        stats.uncachedInputTokens = Math.max(0, stats.inputTokens - stats.cacheReadTokens - stats.cacheWriteTokens);
-        if (stats.hasCacheRead) stats.cacheHitPercent = formatCacheHitPercent(stats.cacheReadTokens, stats.inputTokens);
+        stats.uncachedInputTokens = stats.inputTokens;
+        if (stats.hasCacheRead) stats.cacheHitPercent = formatCacheHitPercent(stats.cacheReadTokens, stats.inputTokens + stats.cacheReadTokens + stats.cacheWriteTokens);
         return stats;
       }
 
@@ -3354,8 +4101,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function applyModelSelection(modelId) {
         if (chat.busy || !getAiModel(modelId)) return;
         var previousModelId = aiPreferences.model;
-        var previousModel = getAiModel(previousModelId) || getAiModel(DEFAULT_AI_MODEL);
-        var nextModel = getAiModel(modelId);
         aiPreferences.model = modelId;
         saveAiPreferences();
         updateModelPickerTrigger();
@@ -3364,11 +4109,11 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           var conversation = getActiveConversation();
           if (conversation) {
             var changedAt = Date.now();
-            appendConversationEvent(conversation, 'model/switch', {
-              from: previousModelId,
-              to: modelId,
-              fromName: previousModel ? previousModel.name : previousModelId,
-              toName: nextModel.name
+            var selectedEffort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
+            appendConversationEvent(conversation, 'model/selection', {
+              provider: AI_PROVIDER,
+              model: modelId,
+              reasoningEffort: selectedEffort.id
             }, changedAt);
             conversation.updatedAt = changedAt;
             saveHistoryState();
@@ -3387,10 +4132,26 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function applyReasoningEffort(effortId) {
         if (chat.busy || !getAiEffort(effortId)) return;
+        var previousEffortId = aiPreferences.reasoningEffort;
         aiPreferences.reasoningEffort = effortId;
         saveAiPreferences();
         updateModelPickerTrigger();
         updateModelPickerPanel();
+        if (previousEffortId !== effortId) {
+          var conversation = getActiveConversation();
+          if (conversation) {
+            var changedAt = Date.now();
+            appendConversationEvent(conversation, 'model/selection', {
+              provider: AI_PROVIDER,
+              model: getAiModel(aiPreferences.model) ? aiPreferences.model : DEFAULT_AI_MODEL,
+              reasoningEffort: effortId
+            }, changedAt);
+            conversation.updatedAt = changedAt;
+            saveHistoryState();
+            renderSessionList();
+            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
+          }
+        }
       }
 
       function positionModelPicker() {
@@ -3701,7 +4462,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           reasoningRow.hidden = true;
           reasoningBody.hidden = true;
         }
-        if (!isError && (message.finishReason === 'length' || message.finishReason === 'max_tokens' || message.maxTokens === true)) {
+        if (!isError && (message.finishReason === 'length' || message.finishReason === 'max_tokens' || message.finishReason === 'max-tokens' || message.maxTokens === true)) {
           var note = document.createElement('p');
           note.className = 'assistant-note';
           note.textContent = '回答已达到长度上限，内容可能未完整。';
@@ -4134,7 +4895,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function trajectoryUsageMeta(usage) {
         if (!isHistoryObject(usage)) return '';
         var parts = [];
-        if (typeof usage.inputTokens === 'number') parts.push('输入 ' + formatExactTokens(usage.inputTokens) + ' tok');
+        if (typeof usage.inputTokens === 'number') parts.push('未缓存输入 ' + formatExactTokens(usage.inputTokens) + ' tok');
         if (typeof usage.cacheReadTokens === 'number') parts.push('缓存读取 ' + formatExactTokens(usage.cacheReadTokens) + ' tok');
         if (typeof usage.cacheWriteTokens === 'number') parts.push('缓存写入 ' + formatExactTokens(usage.cacheWriteTokens) + ' tok');
         if (typeof usage.outputTokens === 'number') parts.push('输出 ' + formatExactTokens(usage.outputTokens) + ' tok');
@@ -4146,16 +4907,15 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var turns = [];
         var byTurn = Object.create(null);
         var active = null;
-        var modelHistory = [];
         var promptSeen = false;
-        var stepCounter = 0;
         var pendingTools = Object.create(null);
+        var requestModel = DEFAULT_AI_MODEL;
+        var requestEffort = DEFAULT_AI_REASONING_EFFORT;
 
         function addRow(turn, row, event) {
           row.id = turn.turn + '-' + turn.rows.length;
           row.turnNumber = turn.turn;
-          stepCounter += 1;
-          row.stepNumber = stepCounter;
+          if (row.stepNumber === undefined) row.stepNumber = null;
           if (event) {
             row.eventType = event.type;
             row.eventSeq = event.seq;
@@ -4184,14 +4944,14 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               active.timed = data.timed === true;
               active.durationMs = null;
               active.status = 'pending';
-              active.model = DEFAULT_AI_MODEL;
-              active.reasoningEffort = DEFAULT_AI_REASONING_EFFORT;
+              active.model = requestModel;
+              active.reasoningEffort = requestEffort;
               active.reasoningMs = 0;
               active.errorMessage = '';
             } else {
               active = {
                 turn: data.turn, startTime: event.time, endTime: null, timed: data.timed === true,
-                durationMs: null, status: 'pending', model: DEFAULT_AI_MODEL, reasoningEffort: DEFAULT_AI_REASONING_EFFORT,
+                durationMs: null, status: 'pending', model: requestModel, reasoningEffort: requestEffort,
                 reasoningMs: 0, rows: [], errorMessage: ''
               };
               turns.push(active);
@@ -4199,7 +4959,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             }
             return;
           }
-          if (event.type === 'model/switch') {
+          if (event.type === 'model/selection') {
             var switchTurn = active;
             if (!switchTurn) {
               var nextSwitchTurn = 0;
@@ -4207,78 +4967,93 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               nextSwitchTurn += 1;
               switchTurn = {
                 turn: nextSwitchTurn, startTime: event.time, endTime: event.time, timed: false,
-                durationMs: null, status: 'completed', model: DEFAULT_AI_MODEL, reasoningEffort: DEFAULT_AI_REASONING_EFFORT,
+                durationMs: null, status: 'completed', model: data.model, reasoningEffort: requestEffort,
                 reasoningMs: 0, rows: [], errorMessage: '', syntheticTurn: true
               };
               turns.push(switchTurn);
               byTurn[nextSwitchTurn] = switchTurn;
               active = switchTurn;
             }
-            addRow(switchTurn, {
-              kind: 'model', tag: '切换模型', title: '切换模型',
-              preview: trajectoryPreview(data.fromName + '→' + data.toName),
-              detail: '切换模型 ' + data.fromName + '→' + data.toName + '（' + data.from + ' → ' + data.to + '）',
-              time: event.time, metric: ''
-            }, event);
+            var selectionFrom = getAiModel(requestModel) || getAiModel(DEFAULT_AI_MODEL);
+            var selectionTo = getAiModel(data.model) || getAiModel(DEFAULT_AI_MODEL);
+            var previousEffortName = getAiEffort(requestEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
+            var nextEffortName = getAiEffort(data.reasoningEffort) || previousEffortName;
+            var modelChanged = requestModel !== data.model;
+            var effortChanged = previousEffortName.id !== nextEffortName.id;
+            if (modelChanged) {
+              addRow(switchTurn, {
+                kind: 'model', tag: '模型', title: '切换模型',
+                preview: trajectoryPreview(selectionFrom.name + '→' + selectionTo.name),
+                detail: '切换模型 ' + selectionFrom.name + '→' + selectionTo.name + '（' + requestModel + ' → ' + data.model + '）',
+                time: event.time, metric: ''
+              }, event);
+            } else if (effortChanged) {
+              addRow(switchTurn, {
+                kind: 'model', tag: '模型', title: '切换思考强度',
+                preview: trajectoryPreview(previousEffortName.name + '→' + nextEffortName.name),
+                detail: '切换思考强度 ' + previousEffortName.name + '→' + nextEffortName.name + '（' + requestModel + '）',
+                time: event.time, metric: ''
+              }, event);
+            }
+            requestModel = data.model;
+            if (getAiEffort(data.reasoningEffort)) requestEffort = data.reasoningEffort;
             return;
           }
           if (!active) return;
           if (typeof data.turn === 'number' && byTurn[data.turn]) active = byTurn[data.turn];
           var turn = active;
-          if (event.type === 'request/config') {
-            turn.model = data.model;
-            turn.reasoningEffort = data.reasoningEffort;
+          if (event.type === 'request/header') {
+            var headerConfig = historyRequestConfig(data);
+            if (headerConfig) {
+              requestModel = headerConfig.model;
+              requestEffort = headerConfig.reasoningEffort;
+              turn.model = requestModel;
+              turn.reasoningEffort = requestEffort;
+            }
+          } else if (event.type === 'request/context') {
+            if (getAiModel(data.model)) requestModel = data.model;
           } else if (event.type === 'system/message') {
             addRow(turn, {
               kind: 'system', tag: '系统', title: promptSeen ? '系统提示词更新' : '系统提示词',
-              preview: trajectoryPreview(data.text), detail: data.text, time: event.time, metric: ''
+              preview: trajectoryPreview(historySystemText(data)), detail: historySystemText(data), time: event.time, metric: ''
             }, event);
             promptSeen = true;
-          } else if (event.type === 'context/inject') {
-            var contextText = formatHistoryContext(modelHistory);
-            addRow(turn, {
-              kind: 'context', tag: '上下文', title: '上下文注入',
-              preview: '会话历史 · ' + data.count + ' 条历史消息',
-              detail: contextText, time: event.time, metric: data.count + ' 条历史'
-            }, event);
           } else if (event.type === 'user/message') {
+            var userText = historyUserText(data);
             addRow(turn, {
-              kind: 'user', tag: '用户', title: '用户消息', preview: trajectoryPreview(data.content),
-              detail: data.content, time: data.timeKnown === false ? null : event.time, metric: ''
+              kind: 'user', tag: '用户', title: '用户消息', preview: trajectoryPreview(userText),
+              detail: userText, time: data.timeKnown === false ? null : event.time, metric: ''
             }, event);
-            modelHistory.push({ role: 'user', content: data.content });
           } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
             var isFinal = event.type === 'assistant/message';
             var usage = isFinal ? data.usage : null;
-            if (typeof data.reasoningMs === 'number' && data.reasoningMs > turn.reasoningMs) turn.reasoningMs = data.reasoningMs;
-            if (data.reasoning) {
-              var reasoningMetric = '';
-              if (usage && typeof usage.reasoningTokens === 'number') reasoningMetric = formatCompactTokens(usage.reasoningTokens) + ' tok';
-              else if (typeof data.reasoningMs === 'number') reasoningMetric = '思考 ' + formatCompactDuration(data.reasoningMs);
-              addRow(turn, {
-                kind: 'reasoning', tag: '思考', title: isFinal ? '思考' : '思考（失败尝试）',
-                preview: trajectoryPreview(data.reasoning), detail: data.reasoning,
-                time: event.time, metric: reasoningMetric, usage: usage || null,
-                durationMs: typeof data.reasoningMs === 'number' ? data.reasoningMs : null,
-                attempt: !isFinal
-              }, event);
+            var assistantParts = historyAssistantParts(data);
+            var assistantTiming = historyTiming(data);
+            var reasoningMs = typeof assistantTiming.reasoningMs === 'number' ? assistantTiming.reasoningMs : null;
+            var decodeMs = typeof assistantTiming.decodeMs === 'number' ? assistantTiming.decodeMs : null;
+            if (reasoningMs !== null && reasoningMs > turn.reasoningMs) turn.reasoningMs = reasoningMs;
+            var assistantMetric = [];
+            if (assistantParts.reasoning) {
+              if (usage && typeof usage.reasoningTokens === 'number' && usage.reasoningTokens > 0) assistantMetric.push('思考 ' + formatCompactTokens(usage.reasoningTokens) + ' tok');
+              else if (reasoningMs !== null) assistantMetric.push('思考 ' + formatCompactDuration(reasoningMs));
             }
-            if (data.content && data.content.trim()) {
-              var outputMetric = '';
+            if (assistantParts.content.trim()) {
               if (usage && typeof usage.outputTokens === 'number') {
-                var nonReasoningTokens = usage.outputTokens - (usage.reasoningTokens || 0);
-                outputMetric = formatCompactTokens(Math.max(0, nonReasoningTokens)) + ' tok';
+                assistantMetric.push(formatCompactTokens(Math.max(0, usage.outputTokens - (usage.reasoningTokens || 0))) + ' tok');
+              } else if (decodeMs !== null && decodeMs > 0) {
+                assistantMetric.push(formatCompactDuration(decodeMs));
               }
-              addRow(turn, {
-                kind: 'output', tag: '输出', title: isFinal ? '输出' : '输出（失败尝试）',
-                preview: trajectoryPreview(data.content), detail: data.content,
-                detailMeta: usage ? trajectoryUsageMeta(usage) : '',
-                time: event.time, metric: outputMetric, usage: usage || null,
-                durationMs: typeof data.decodeMs === 'number' ? data.decodeMs : null,
-                attempt: !isFinal
-              }, event);
             }
-            if (isFinal) modelHistory.push({ role: 'assistant', content: data.content });
+            var assistantDuration = decodeMs !== null && decodeMs > 0 ? decodeMs : reasoningMs;
+            addRow(turn, {
+              kind: 'assistant', tag: '助手', title: isFinal ? '助手回答' : '助手回答（失败尝试）',
+              preview: trajectoryPreview(assistantParts.content.trim() ? assistantParts.content : assistantParts.reasoning),
+              detail: assistantParts.content, reasoning: assistantParts.reasoning, output: assistantParts.content,
+              detailMeta: usage ? trajectoryUsageMeta(usage) : '',
+              time: event.time, metric: assistantMetric.join(' · '), usage: usage || null,
+              reasoningMs: reasoningMs, decodeMs: decodeMs, durationMs: assistantDuration,
+              stepNumber: data.step, countsAsStep: true, attempt: !isFinal
+            }, event);
           } else if (event.type === 'tool/call' || event.type === 'tool/result') {
             var toolIsCall = event.type === 'tool/call';
             var toolName = String(data.name || data.toolName || data.tool || 'tool');
@@ -4337,6 +5112,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         turns.forEach(function (turn) {
           if (!getAiModel(turn.model)) turn.model = DEFAULT_AI_MODEL;
           if (!getAiEffort(turn.reasoningEffort)) turn.reasoningEffort = DEFAULT_AI_REASONING_EFFORT;
+          turn.stepCount = turn.rows.filter(function (row) { return row.countsAsStep === true; }).length;
         });
         turns.statusLabel = statusLabel;
         return turns;
@@ -4344,7 +5120,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function trajectoryRowMatches(row, query) {
         if (!query) return true;
-        return [row.tag, row.title, row.preview, row.detail, row.metric, row.detailMeta || ''].join(' ').toLowerCase().indexOf(query) >= 0;
+        return [row.tag, row.title, row.preview, row.detail, row.reasoning || '', row.metric, row.detailMeta || ''].join(' ').toLowerCase().indexOf(query) >= 0;
       }
 
       function updateTrajectoryCollapseButton() {
@@ -4569,10 +5345,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           label.textContent = text;
           panel.appendChild(label);
         }
-        function appendMarkdown(isReasoning) {
+        function appendMarkdown(text, isReasoning) {
           var body = document.createElement('div');
           body.className = 'trajectory-inspector-markdown assistant-body' + (isReasoning ? ' is-reasoning' : '');
-          body.innerHTML = assistantMarkdown.renderMarkdown(selectedRow.detail || '');
+          body.innerHTML = assistantMarkdown.renderMarkdown(text || '');
           panel.appendChild(body);
         }
         function appendPre(text, extraClass) {
@@ -4581,22 +5357,40 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           pre.textContent = text;
           panel.appendChild(pre);
         }
+        function appendAssistantContent(prefix) {
+          var hasContent = false;
+          if (selectedRow.reasoning) {
+            appendSectionLabel(prefix + ' · 思考');
+            appendMarkdown(selectedRow.reasoning, true);
+            hasContent = true;
+          }
+          if (selectedRow.output) {
+            appendSectionLabel(prefix + ' · 输出');
+            appendMarkdown(selectedRow.output, false);
+            hasContent = true;
+          }
+          if (!hasContent) {
+            appendSectionLabel(prefix);
+            appendPre('（无内容）');
+          }
+        }
 
         if (selectedTab === 'overview') {
           var facts = document.createElement('dl');
           facts.className = 'trajectory-inspector-facts';
           appendTrajectoryFact(facts, '轮次', '第 ' + selectedRow.turnNumber + ' 轮');
-          appendTrajectoryFact(facts, '步骤', '#' + selectedRow.stepNumber);
-          if (selectedRow.kind === 'context') appendTrajectoryFact(facts, '历史消息', selectedRow.eventData.count + ' 条');
+          if (selectedRow.stepNumber !== null) appendTrajectoryFact(facts, '步骤', '#' + selectedRow.stepNumber);
           if (selectedRow.kind === 'tool') {
             appendTrajectoryFact(facts, '工具', selectedRow.toolName);
             appendTrajectoryFact(facts, '调用 ID', selectedRow.toolCallId);
             appendTrajectoryFact(facts, '工具状态', selectedRow.toolStatus === 'pending' ? '进行中' : (selectedRow.toolStatus === 'error' ? '失败' : '已完成'));
           }
           if (selectedRow.errorCode) appendTrajectoryFact(facts, '错误代码', selectedRow.errorCode);
-          if (typeof selectedRow.durationMs === 'number') {
-            var durationLabel = selectedRow.kind === 'reasoning' ? '思考耗时' : (selectedRow.kind === 'output' ? '生成耗时' : (selectedRow.kind === 'tool' ? '工具耗时' : '耗时'));
-            appendTrajectoryFact(facts, durationLabel, formatTrajectoryDuration(selectedRow.durationMs));
+          if (selectedRow.kind === 'assistant') {
+            if (typeof selectedRow.reasoningMs === 'number') appendTrajectoryFact(facts, '思考耗时', formatTrajectoryDuration(selectedRow.reasoningMs));
+            if (typeof selectedRow.decodeMs === 'number' && selectedRow.decodeMs > 0) appendTrajectoryFact(facts, '生成总耗时', formatTrajectoryDuration(selectedRow.decodeMs));
+          } else if (typeof selectedRow.durationMs === 'number') {
+            appendTrajectoryFact(facts, selectedRow.kind === 'tool' ? '工具耗时' : '耗时', formatTrajectoryDuration(selectedRow.durationMs));
           }
           if (selectedRow.kind === 'error') {
             var errorTurn = allTurns[selectedRow.turnNumber - 1];
@@ -4604,7 +5398,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
           if (selectedRow.usage) {
             var overviewUsage = selectedRow.usage;
-            if (typeof overviewUsage.inputTokens === 'number') appendTrajectoryFact(facts, '输入', formatExactTokens(overviewUsage.inputTokens) + ' tok');
+            if (typeof overviewUsage.inputTokens === 'number') appendTrajectoryFact(facts, '未缓存输入', formatExactTokens(overviewUsage.inputTokens) + ' tok');
             if (typeof overviewUsage.outputTokens === 'number') appendTrajectoryFact(facts, '输出', formatExactTokens(overviewUsage.outputTokens) + ' tok');
             if (typeof overviewUsage.reasoningTokens === 'number' && overviewUsage.reasoningTokens > 0) appendTrajectoryFact(facts, '其中推理', formatExactTokens(overviewUsage.reasoningTokens) + ' tok');
           }
@@ -4612,13 +5406,15 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           appendTrajectoryFact(facts, '记录时间', selectedRow.eventTime !== undefined ? formatTrajectoryDateTime(selectedRow.eventTime) : (selectedRow.time !== null ? formatTrajectoryDateTime(selectedRow.time) : '未知'));
           inspector.appendChild(panel);
           if (facts.childNodes.length) panel.appendChild(facts);
-          appendSectionLabel(selectedRow.kind === 'reasoning' || selectedRow.kind === 'output' ? '内容预览 · 渲染显示' : '内容预览');
-          if (selectedRow.kind === 'reasoning' || selectedRow.kind === 'output') appendMarkdown(selectedRow.kind === 'reasoning');
-          else appendPre(selectedRow.detail || '（无内容）');
-        } else if (selectedTab === 'content') {
-          appendSectionLabel(selectedRow.kind === 'reasoning' || selectedRow.kind === 'output' ? '完整内容 · 渲染显示' : '完整原文');
-          if (selectedRow.kind === 'reasoning' || selectedRow.kind === 'output') appendMarkdown(selectedRow.kind === 'reasoning');
+          if (selectedRow.kind === 'assistant') appendAssistantContent('内容预览 · 渲染显示');
           else {
+            appendSectionLabel('内容预览');
+            appendPre(selectedRow.detail || '（无内容）');
+          }
+        } else if (selectedTab === 'content') {
+          if (selectedRow.kind === 'assistant') appendAssistantContent('完整内容 · 渲染显示');
+          else {
+            appendSectionLabel('完整原文');
             var exactText = selectedRow.detail || '（无内容）';
             if (selectedRow.kind === 'tool' && selectedRow.toolStatus === 'pending') exactText += '\n\n工具尚未返回结果。';
             appendPre(exactText);
@@ -4641,13 +5437,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             usageFacts.className = 'trajectory-inspector-facts';
             var detailUsage = selectedRow.usage;
             if (typeof detailUsage.inputTokens === 'number') {
-              appendTrajectoryFact(usageFacts, '输入总量', formatExactTokens(detailUsage.inputTokens) + ' tok');
-              var cachedRead = typeof detailUsage.cacheReadTokens === 'number' ? detailUsage.cacheReadTokens : 0;
-              var cachedWrite = typeof detailUsage.cacheWriteTokens === 'number' ? detailUsage.cacheWriteTokens : 0;
-              appendTrajectoryFact(usageFacts, '未缓存输入', formatExactTokens(Math.max(0, detailUsage.inputTokens - cachedRead - cachedWrite)) + ' tok');
+              appendTrajectoryFact(usageFacts, '未缓存输入', formatExactTokens(detailUsage.inputTokens) + ' tok');
             }
             if (typeof detailUsage.cacheReadTokens === 'number') appendTrajectoryFact(usageFacts, '缓存读取', formatExactTokens(detailUsage.cacheReadTokens) + ' tok');
             if (typeof detailUsage.cacheWriteTokens === 'number' && detailUsage.cacheWriteTokens > 0) appendTrajectoryFact(usageFacts, '缓存写入', formatExactTokens(detailUsage.cacheWriteTokens) + ' tok');
+            if (typeof detailUsage.inputTokens === 'number') {
+              appendTrajectoryFact(usageFacts, '输入合计', formatExactTokens(detailUsage.inputTokens + (detailUsage.cacheReadTokens || 0) + (detailUsage.cacheWriteTokens || 0)) + ' tok');
+            }
             if (typeof detailUsage.outputTokens === 'number') {
               appendTrajectoryFact(usageFacts, '输出总量', formatExactTokens(detailUsage.outputTokens) + ' tok');
               if (typeof detailUsage.reasoningTokens === 'number') {
@@ -4655,8 +5451,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
                 appendTrajectoryFact(usageFacts, '非推理输出', formatExactTokens(Math.max(0, detailUsage.outputTokens - detailUsage.reasoningTokens)) + ' tok');
               }
             }
-            if (typeof selectedRow.durationMs === 'number' && selectedRow.kind === 'output' && selectedRow.durationMs > 0 && typeof detailUsage.outputTokens === 'number') {
-              appendTrajectoryFact(usageFacts, '输出速度', formatTokensPerSecond(detailUsage.outputTokens / (selectedRow.durationMs / 1000)) + ' tok/s');
+            if (typeof selectedRow.decodeMs === 'number' && selectedRow.kind === 'assistant' && selectedRow.decodeMs > 0 && typeof detailUsage.outputTokens === 'number') {
+              appendTrajectoryFact(usageFacts, '输出速度', formatTokensPerSecond(detailUsage.outputTokens / (selectedRow.decodeMs / 1000)) + ' tok/s');
             }
             panel.appendChild(usageFacts);
           }
@@ -4679,28 +5475,11 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           : turn.startTime;
         var start = eventTime;
         var end = eventTime;
-        if (row.kind === 'reasoning') {
-          var reasoningMs = typeof row.durationMs === 'number' && row.durationMs > 0 ? row.durationMs : 0;
-          var reasoningDecodeMs = null;
-          for (var i = 0; i < turn.rows.length; i++) {
-            var candidate = turn.rows[i];
-            if (candidate.kind === 'output' && candidate.eventSeq === row.eventSeq && typeof candidate.durationMs === 'number') {
-              reasoningDecodeMs = Math.max(0, candidate.durationMs);
-              break;
-            }
-          }
-          if (reasoningDecodeMs !== null) {
-            start = eventTime - reasoningDecodeMs;
-            end = Math.min(eventTime, start + reasoningMs);
-          } else if (reasoningMs > 0) {
-            start = eventTime - reasoningMs;
-          }
-        } else if (row.kind === 'output') {
-          var decodeMs = typeof row.durationMs === 'number' && row.durationMs > 0 ? row.durationMs : 0;
-          var reasoningMsForOutput = row.eventData && typeof row.eventData.reasoningMs === 'number'
-            ? Math.max(0, row.eventData.reasoningMs)
-            : 0;
-          start = eventTime - decodeMs + Math.min(reasoningMsForOutput, decodeMs);
+        if (row.kind === 'assistant') {
+          var totalMs = typeof row.decodeMs === 'number' && row.decodeMs > 0
+            ? row.decodeMs
+            : (typeof row.reasoningMs === 'number' && row.reasoningMs > 0 ? row.reasoningMs : 0);
+          start = eventTime - totalMs;
           end = eventTime;
         } else if (row.kind === 'tool') {
           var toolEnd = typeof row.resultEventTime === 'number' ? row.resultEventTime
@@ -4736,7 +5515,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
         var visibleStepCount = 0;
         visible.forEach(function (entry) {
-          entry.rows.forEach(function (row) { if (row.stepNumber !== null) visibleStepCount += 1; });
+          entry.rows.forEach(function (row) { if (row.countsAsStep === true) visibleStepCount += 1; });
         });
         trajectoryView.textContent = '';
 
@@ -4905,7 +5684,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         timelineItems.forEach(function (item, index) {
           var row = item.row;
           var timelineTurn = item.turn;
-          var laneId = row.kind === 'tool' ? 'tool' : ((row.kind === 'reasoning' || row.kind === 'output' || row.kind === 'error' || row.kind === 'model') ? 'model' : 'input');
+          var laneId = row.kind === 'tool' ? 'tool' : ((row.kind === 'assistant' || row.kind === 'reasoning' || row.kind === 'output' || row.kind === 'error' || row.kind === 'model') ? 'model' : 'input');
           var laneIndex = laneId === 'tool' ? 2 : (laneId === 'model' ? 1 : 0);
           var leftPct;
           var widthPct;
@@ -4965,12 +5744,12 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           cell.setAttribute('data-trajectory-focus-restore', 'timeline:' + row.id);
           cell.setAttribute('aria-pressed', trajectorySelectedRowId === row.id ? 'true' : 'false');
           cell.setAttribute('aria-controls', 'trajectoryInspector');
-          var tooltip = '第 ' + row.stepNumber + ' 步 · ' + row.title;
+          var tooltip = (row.stepNumber !== null ? '第 ' + row.stepNumber + ' 步 · ' : '') + row.title;
           if (row.metric) tooltip += '\n' + row.metric;
           if (typeof row.durationMs === 'number') tooltip += '\n耗时 ' + formatTrajectoryDuration(row.durationMs);
           if (actualTime && row.stepNumber !== null) tooltip += '\n实际时间：块宽按记录耗时，等宽保留可见下限；同刻记录已错开';
           cell.title = tooltip;
-          cell.setAttribute('aria-label', '第 ' + row.stepNumber + ' 步，' + row.title + '，' + row.tag + (row.metric ? '，' + row.metric : '') + '；点击查看记录');
+          cell.setAttribute('aria-label', (row.stepNumber !== null ? '第 ' + row.stepNumber + ' 步，' : '') + row.title + '，' + row.tag + (row.metric ? '，' + row.metric : '') + '；点击查看记录');
           cell.addEventListener('click', function () {
             if (trajectoryCollapsedTurns[timelineTurn.turn]) trajectoryCollapsedTurns[timelineTurn.turn] = false;
             toggleTrajectoryRow(row.id);
@@ -4999,10 +5778,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           var effort = getAiEffort(turn.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
           var summaryParts = [allTurns.statusLabel(turn.status)];
           if (typeof turn.durationMs === 'number') summaryParts.push('用时 ' + formatCompactDuration(turn.durationMs));
-          summaryParts.push(turn.rows.length + ' 步');
+          summaryParts.push(turn.stepCount + ' 步');
           summaryParts.push(model.name + ' · ' + effort.name);
           var turnUsage = null;
-          turn.rows.forEach(function (row) { if (row.kind === 'output' && !row.attempt && row.usage) turnUsage = row.usage; });
+          turn.rows.forEach(function (row) { if (row.kind === 'assistant' && !row.attempt && row.usage) turnUsage = row.usage; });
           if (turnUsage && usageTotalTokens(turnUsage) > 0) summaryParts.push(formatCompactTokens(usageTotalTokens(turnUsage)) + ' tok');
           var turnLabelText = '第 ' + turn.turn + ' 轮';
           var turnLabelTitle = turnLabelText + ' · ' + summaryParts.join(' · ');
@@ -5967,12 +6746,12 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (event.type === 'turn/start') { beginTurn(); return; }
           if (event.type === 'turn/end') { current = null; return; }
           if (event.type === 'user/message') {
-            var userText = typeof data.content === 'string' ? data.content : '';
+            var userText = historyUserText(data);
             if (userText.trim() !== '') activeTurn().segments.push({ kind: 'user', text: userText });
             return;
           }
           if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
-            var assistantText = typeof data.content === 'string' ? data.content : '';
+            var assistantText = historyAssistantParts(data).content;
             if (markdownTrimBlankEdgeLines(assistantText) !== '') {
               activeTurn().segments.push({ kind: 'assistant', text: assistantText, attempt: event.type === 'assistant/attempt' });
             }
@@ -6048,14 +6827,135 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         });
       }
 
-      function exportConversationLog(id) {
+      function triggerBlobDownload(filename, blob) {
+        var url = URL.createObjectURL(blob);
+        var anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      }
+
+      function formatSessionJsonl(conversation, workspace, exportedAt) {
+        var header = {
+          type: 'session',
+          version: HISTORY_VERSION,
+          id: conversation.id,
+          title: conversation.title,
+          createdAt: conversation.createdAt,
+          updatedAt: conversation.updatedAt,
+          workspaceId: conversation.workspaceId,
+          workspaceName: workspace ? workspace.name : '',
+          aiVersion: AI_VERSION,
+          exportedAt: exportedAt
+        };
+        var lines = [JSON.stringify(header)];
+        (conversation.events || []).forEach(function (event) { lines.push(JSON.stringify(event)); });
+        return lines.join('\n') + '\n';
+      }
+
+      var zipCrcTable = null;
+      function zipCrc32(bytes) {
+        if (!zipCrcTable) {
+          zipCrcTable = new Uint32Array(256);
+          for (var n = 0; n < 256; n++) {
+            var c = n;
+            for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            zipCrcTable[n] = c >>> 0;
+          }
+        }
+        var crc = 0xFFFFFFFF;
+        for (var i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ zipCrcTable[(crc ^ bytes[i]) & 255];
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+      }
+
+      async function deflateZipBytes(bytes) {
+        if (typeof CompressionStream !== 'function') return null;
+        try {
+          var stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+          return new Uint8Array(await new Response(stream).arrayBuffer());
+        } catch (error) {
+          return null;
+        }
+      }
+
+      // Build a standard ZIP archive (store or raw DEFLATE per entry). Entries are
+      // byte arrays, so future image attachments can be added as attachments/<name>.
+      async function buildSessionArchive(files, modifiedAt) {
+        if (!Array.isArray(files) || !files.length) throw new Error('empty archive');
+        var date = modifiedAt instanceof Date ? modifiedAt : new Date();
+        var dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
+        var dosDate = ((Math.max(1980, date.getFullYear()) - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+        var parts = [];
+        var central = [];
+        var offset = 0;
+        for (var i = 0; i < files.length; i++) {
+          var nameBytes = new TextEncoder().encode(files[i].name);
+          var data = files[i].data;
+          if (!(data instanceof Uint8Array)) throw new Error('archive entry must be bytes');
+          if (data.length > 0xFFFFFFFF || nameBytes.length > 65535) throw new Error('archive entry too large');
+          var crc = zipCrc32(data);
+          var compressed = data.length ? await deflateZipBytes(data) : null;
+          var method = compressed && compressed.length < data.length ? 8 : 0;
+          var payload = method === 8 ? compressed : data;
+          var local = new Uint8Array(30);
+          var localView = new DataView(local.buffer);
+          localView.setUint32(0, 0x04034B50, true);
+          localView.setUint16(4, 20, true);
+          localView.setUint16(6, 0x0800, true);
+          localView.setUint16(8, method, true);
+          localView.setUint16(10, dosTime, true);
+          localView.setUint16(12, dosDate, true);
+          localView.setUint32(14, crc, true);
+          localView.setUint32(18, payload.length, true);
+          localView.setUint32(22, data.length, true);
+          localView.setUint16(26, nameBytes.length, true);
+          localView.setUint16(28, 0, true);
+          parts.push(local, nameBytes, payload);
+          var centralEntry = new Uint8Array(46);
+          var centralView = new DataView(centralEntry.buffer);
+          centralView.setUint32(0, 0x02014B50, true);
+          centralView.setUint16(4, 20, true);
+          centralView.setUint16(6, 20, true);
+          centralView.setUint16(8, 0x0800, true);
+          centralView.setUint16(10, method, true);
+          centralView.setUint16(12, dosTime, true);
+          centralView.setUint16(14, dosDate, true);
+          centralView.setUint32(16, crc, true);
+          centralView.setUint32(20, payload.length, true);
+          centralView.setUint32(24, data.length, true);
+          centralView.setUint16(28, nameBytes.length, true);
+          centralView.setUint32(42, offset, true);
+          central.push(centralEntry, nameBytes);
+          offset += local.length + nameBytes.length + payload.length;
+        }
+        if (files.length > 65535) throw new Error('too many archive entries');
+        var centralOffset = offset;
+        var centralSize = 0;
+        for (var c = 0; c < central.length; c++) { parts.push(central[c]); centralSize += central[c].length; }
+        var end = new Uint8Array(22);
+        var endView = new DataView(end.buffer);
+        endView.setUint32(0, 0x06054B50, true);
+        endView.setUint16(8, files.length, true);
+        endView.setUint16(10, files.length, true);
+        endView.setUint32(12, centralSize, true);
+        endView.setUint32(16, centralOffset, true);
+        parts.push(end);
+        return new Blob(parts, { type: 'application/zip' });
+      }
+
+      async function exportConversationLog(id) {
         var conversation = getConversation(id);
         if (!conversation) return;
         var workspace = getWorkspace(conversation.workspaceId);
+        var exportedAt = new Date().toISOString();
         var payload = {
           format: 'zhibank-ai-session-log',
           version: HISTORY_VERSION,
-          exportedAt: new Date().toISOString(),
+          exportedAt: exportedAt,
           session: {
             id: conversation.id,
             title: conversation.title,
@@ -6067,22 +6967,23 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           events: conversation.events
         };
         var json = JSON.stringify(payload, null, 2);
+        var jsonl = formatSessionJsonl(conversation, workspace, exportedAt);
         var now = new Date();
-        var stamp = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0')
-          + '-' + String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
-        var safeTitle = String(conversation.title || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 32).replace(/[. ]+$/g, '');
-        var filename = 'zhibank-ai-session-' + (safeTitle || 'conversation') + '-' + stamp + '.json';
-        var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-        var url = URL.createObjectURL(blob);
-        var anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = filename;
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-        showToast('会话日志已导出');
+        var sessionId = String(conversation.id || 'unknown').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+        var archiveName = 'zhibank-ai-session-' + sessionId + '.zip';
+        var encoder = new TextEncoder();
+        var files = [
+          { name: 'session.v6.json', data: encoder.encode(json) },
+          { name: 'session.v6.jsonl', data: encoder.encode(jsonl) }
+        ];
+        // Future binary attachments belong in this same list under attachments/<name>.
+        try {
+          var archive = await buildSessionArchive(files, now);
+          triggerBlobDownload(archiveName, archive);
+          showToast('会话日志压缩包已导出');
+        } catch (error) {
+          showToast('导出失败，请重试');
+        }
       }
 
       function createWorkspace(parentId) {
@@ -6234,16 +7135,33 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         syncSendState();
       }
 
-      function recordFailedTurn(conversation, turn, errorMessage, errorCode, finishReason, reasoningMs, completedAt) {
-        var attemptData = { turn: turn.turnNumber, step: 1, content: turn.text };
-        if (turn.reasoningSeen) {
-          attemptData.reasoning = turn.reasoning;
-          attemptData.reasoningMs = reasoningMs;
+      function errorFailureRecord(error, message, fallbackCode) {
+        var raw = {
+          message: message,
+          code: error && typeof error.code === 'string' && error.code ? error.code : fallbackCode
+        };
+        if (!raw.code) raw.code = 'UNKNOWN';
+        if (error) {
+          ['status', 'providerRetryAfterMs', 'requestId', 'traceId', 'offloadImages'].forEach(function (key) {
+            if (error[key] !== undefined) raw[key] = error[key];
+          });
         }
-        if (typeof finishReason === 'string' && finishReason) attemptData.finishReason = finishReason;
+        return normalizeLlmFailure(raw);
+      }
+
+      function recordFailedTurn(conversation, turn, errorMessage, errorCode, finishReason, reasoningMs, completedAt, errorSource) {
+        var attemptData = createAssistantHistoryData(
+          turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+          turn.reasoningSeen ? turn.reasoning : '', turn.text,
+          {
+            attempt: true,
+            finishReason: finishReason,
+            timing: turn.reasoningSeen ? { reasoningMs: reasoningMs } : null
+          }
+        );
         appendConversationEvent(conversation, 'assistant/attempt', attemptData, completedAt);
-        var error = { message: errorMessage };
-        if (errorCode) error.code = errorCode;
+        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, completedAt);
+        var error = errorFailureRecord(errorSource, errorMessage, errorCode || 'UNKNOWN');
         appendConversationEvent(conversation, 'turn/end', {
           turn: turn.turnNumber,
           reason: { kind: 'error', error: error }
@@ -6273,15 +7191,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
 
         function retryFailureRecord(error) {
-          var failure = {
-            code: error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN',
-            message: normalizeTurnError(error)
-          };
-          if (error && typeof error.status === 'number' && isFinite(error.status)) failure.status = error.status;
-          if (error && typeof error.providerRetryAfterMs === 'number' && isFinite(error.providerRetryAfterMs) && error.providerRetryAfterMs > 0) {
-            failure.providerRetryAfterMs = error.providerRetryAfterMs;
-          }
-          return failure;
+          return errorFailureRecord(error, normalizeTurnError(error), 'UNKNOWN');
         }
 
         function callModel(client) {
@@ -6353,7 +7263,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
                 retryId: retryId,
                 turn: turn.turnNumber,
                 step: 1,
+                provider: AI_PROVIDER,
                 mode: 'normal',
+                policyKey: 'normal',
                 retry: retryCount,
                 maxRetries: AI_RETRY_MAX_RETRIES,
                 delayMs: delayMs,
@@ -6406,16 +7318,22 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           var hasText = !!turn.text.trim();
           var finish = choice && choice.finish_reason;
           if (hasText) {
-            var assistantData = { turn: turn.turnNumber, step: 1, content: turn.text };
-            if (turn.reasoningSeen) {
-              assistantData.reasoning = turn.reasoning;
-              assistantData.reasoningMs = reasoningMs;
-            }
-            if (decodeMs > 0) assistantData.decodeMs = decodeMs;
-            if (typeof finish === 'string' && finish) assistantData.finishReason = finish;
             var usage = normalizeUsageFromResult(result && result.usage);
-            if (usage) assistantData.usage = usage;
+            var assistantData = createAssistantHistoryData(
+              turn.turnNumber, 1, turn.modelId || requestConfig.model,
+              turn.reasoningSeen ? turn.reasoning : '', turn.text,
+              {
+                finishReason: finish,
+                replayState: replayStateFromResult(result),
+                timing: {
+                  reasoningMs: turn.reasoningSeen ? reasoningMs : undefined,
+                  decodeMs: decodeMs > 0 ? decodeMs : undefined
+                },
+                usage: usage
+              }
+            );
             appendConversationEvent(conversation, 'assistant/message', assistantData, completedAt);
+            appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, completedAt);
             appendConversationEvent(conversation, 'turn/end', {
               turn: turn.turnNumber,
               reason: { kind: finish === 'length' || finish === 'max_tokens' ? 'max-tokens' : 'completed' }
@@ -6425,7 +7343,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           } else {
             var emptyReplyMessage = normalizeTurnError({ message: '模型没有返回正文内容。' });
             showTurnError(turn.element, emptyReplyMessage);
-            recordFailedTurn(conversation, turn, emptyReplyMessage, 'EMPTY_RESPONSE', finish, reasoningMs, completedAt);
+            recordFailedTurn(conversation, turn, emptyReplyMessage, 'EMPTY_RESPONSE', finish, reasoningMs, completedAt, { code: 'EMPTY_RESPONSE', finishReason: finish });
             var failedEmpty = conversation.messages[conversation.messages.length - 1];
             if (failedEmpty && failedEmpty.error) renderAssistantProcess(turn.element, failedEmpty, conversation);
           }
@@ -6464,7 +7382,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           var failedFinishReason = error && typeof error.finishReason === 'string' ? error.finishReason : null;
           showTurnError(turn.element, errorMessage);
           recordFailedTurn(conversation, turn, errorMessage, errorCode, failedFinishReason,
-            failedReasoningMs, failedAt);
+            failedReasoningMs, failedAt, error);
           var failedStored = conversation.messages[conversation.messages.length - 1];
           if (failedStored && failedStored.error) renderAssistantProcess(turn.element, failedStored, conversation);
           turn.element.setAttribute('data-status', 'error');
@@ -6667,7 +7585,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var turnNumber = nextConversationTurn(conversation);
         var previousPrompt = null;
         conversation.events.forEach(function (event) {
-          if (event.type === 'system/message' && typeof event.data.text === 'string') previousPrompt = event.data.text;
+          var prompt = historySystemPrompt(event);
+          if (prompt) previousPrompt = prompt;
         });
         var priorRequestMessages = conversation.messages.filter(function (message) {
           return !message.error && (message.role === 'user' || message.role === 'assistant');
@@ -6679,30 +7598,69 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           reasoningEffort: getAiEffort(aiPreferences.reasoningEffort) ? aiPreferences.reasoningEffort : DEFAULT_AI_REASONING_EFFORT
         };
         appendConversationEvent(conversation, 'turn/start', { turn: turnNumber, timed: true }, now);
-        appendConversationEvent(conversation, 'request/config', {
-          turn: turnNumber,
-          model: requestConfig.model,
-          reasoningEffort: requestConfig.reasoningEffort
-        }, now);
+        appendConversationEvent(conversation, 'step/start', { turn: turnNumber, step: 1 }, now);
         var injectedPrompt = null;
         if (previousPrompt !== AI_SYSTEM_PROMPT) {
-          appendConversationEvent(conversation, 'system/message', { turn: turnNumber, text: AI_SYSTEM_PROMPT }, now);
+          appendConversationEvent(conversation, 'system/message', {
+            turn: turnNumber,
+            step: 1,
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: AI_SYSTEM_PROMPT }],
+              source: {
+                kind: 'system-prompt',
+                sections: [{ name: 'zhibank:system-prompt', state: 'active', order: 0, contentIndex: 0 }]
+              },
+              id: newId('msg')
+            }
+          }, now);
           injectedPrompt = { text: AI_SYSTEM_PROMPT, update: previousPrompt !== null };
         }
-        var injectedContext = { source: 'history', count: priorRequestMessages.length };
-        appendConversationEvent(conversation, 'context/inject', {
-          turn: turnNumber,
-          source: injectedContext.source,
-          count: injectedContext.count
+        var userSource = { kind: 'user', rpcId: newId('rpc') };
+        try {
+          var clientTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (clientTimeZone) userSource.clientTimeZone = clientTimeZone;
+        } catch (error) {}
+        appendConversationEvent(conversation, 'user/message', {
+          role: 'user',
+          content: [{ type: 'text', text: text }],
+          source: userSource,
+          id: newId('msg')
         }, now);
-        appendConversationEvent(conversation, 'user/message', { content: text }, now);
+        var previousHeader = null;
+        for (var headerIndex = conversation.events.length - 1; headerIndex >= 0; headerIndex--) {
+          var previousHeaderEvent = conversation.events[headerIndex];
+          if (previousHeaderEvent.type === 'request/header') {
+            previousHeader = historyRequestConfig(previousHeaderEvent.data);
+            break;
+          }
+        }
+        if (!previousHeader || previousHeader.model !== requestConfig.model || previousHeader.reasoningEffort !== requestConfig.reasoningEffort) {
+          appendConversationEvent(conversation, 'request/header', {
+            header: {
+              config: {
+                provider: AI_PROVIDER,
+                model: requestConfig.model,
+                maxTokens: AI_MAX_TOKENS,
+                reasoningEffort: requestConfig.reasoningEffort
+              }
+            },
+            reason: previousHeader ? 'change' : 'initial'
+          }, now);
+          appendConversationEvent(conversation, 'request/context', {
+            provider: AI_PROVIDER,
+            model: requestConfig.model,
+            contextWindow: getAiModel(requestConfig.model).contextWindow
+          }, now);
+        }
         input.value = '';
         resizeInput();
         chat.generation += 1;
         var turn = createAssistantTurn();
         turn.turnNumber = turnNumber;
+        turn.modelId = requestConfig.model;
         turn.element.querySelector('.assistant-model').textContent = requestConfig.model;
-        renderAssistantInjections(turn.element, injectedPrompt, injectedContext, formatHistoryContext(priorRequestMessages));
+        renderAssistantInjections(turn.element, injectedPrompt);
         thread.appendChild(createUserTurn(text, now));
         thread.appendChild(turn.element);
         chat.busy = true;
