@@ -22,7 +22,7 @@
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
 | 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.9.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
-| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.6`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
+| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.7`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
 | AI 会话历史格式 | `ai.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
 
@@ -31,7 +31,7 @@
 - **AI 不用 Git tag，也不用题库内容标签。** AI 版本只存在于代码、URL 的 `av=<当前版本>` 参数和资源缓存查询串中。
 - 打开 AI 页时，缺失或旧的 `av` 会被 `<head>` 中的同步脚本用 `history.replaceState` 改回当前版本；保留其他 query 和 hash，不新增历史、不刷新。
 - 共用模块（尤其 `js/markdown.js`）同时影响两端时，按实际影响同步递增两边版本；只是改题库而完全没碰 AI 时保持 AI 版本。
-- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.6`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树）。
+- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.7`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`）。
 
 ## 4. 题库内容、CDN 与域名
 
@@ -118,7 +118,7 @@ data = {
 - `step/start` 的数量就是统计步数；`llm/retry*`、model selection、请求配置、system/user 不另计步。正常完成、重试成功、重试耗尽失败、停止生成各占一个 step；错误是 turn 的结果，不是额外 step。
 - 主对话中的 reason 面板按需展开：完成后思考正文是懒填充的，点“.reasoning-row”才显示；`.assistant-process-detail` 默认折叠。停止的过程保持可见（DSH 对 stopped 不折叠）：停止部分回答在正文末尾显示 `.assistant-stopped`“已停止”，过程摘要 `.turn-process-label` 为“已停止”；刷新后的停止显示从 v6 `interrupted` 或 aborted 结束原因投影，即使没持久化 assistant/message 也要在界面上可识别，不能用 `.turn-error` 冒充失败。改 UI 后同时检查鼠标点击、ARIA `aria-expanded`/`hidden`、键盘可达，以及刷新后从 v6 投影恢复。
 - 生成中发送按钮（`#sendBtn`）隐藏，主按钮换成同尺寸的 `#stopBtn`（蓝色圆形、`#i-stop` 方块，`aria-label`/`title`“停止生成”）；点击后先置 `turn.stopRequested` 并禁用为“正在停止生成…”，再 `AbortController.abort()`。停止请求或重试等待后，流式 `onReasoningDelta`/`onTextDelta` 必须拒绝旧增量，取消不得产生 `llm/retry`，重试等待必须用可被 abort 唤醒的计时；结案后恢复输入和 `#sendBtn`。
-- 导出“会话日志”必须保持为**一个 ZIP 文件**（一个浏览器下载），不是多个下载：外层文件名必须是 `zhibank-ai-session-<session id>.zip`（用 `conversation.id`，不含标题/时间戳；非法文件名字符才替换为 `_`），内部固定为 `session.v6.json`（pretty payload `{format:'zhibank-ai-session-log',version:6,exportedAt,session:{…},events}`）与 `session.v6.jsonl`。`buildSessionArchive(files, modifiedAt)` 是内置 PKZIP 写入器：UTF-8 文件名、CRC32、每项优先 `CompressionStream('deflate-raw')`、不支持或压缩后更大时回退 Store。不要无故换成外部 zip 库。
+- 导出“会话日志”必须保持为**一个 ZIP 文件**（一个浏览器下载），不是多个下载：外层文件名必须是 `zhibank-ai-session-<session id>.zip`（用 `conversation.id`，不含标题/时间戳；非法文件名字符才替换为 `_`），内部固定为 `session.v6.json`（pretty payload `{format:'zhibank-ai-session-log',version:6,exportedAt,session:{…},events}`）、`session.v6.jsonl` 与根目录 `tips.txt`。`tips.txt` 是 UTF-8 无 BOM、无尾随换行的纯文本，内容必须精确为 `💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。`（`AI_SESSION_LOG_TIPS`），提醒这不是标准 DSH 会话日志、仅形式相似且无法兼容；不要改文案、加前缀或扩展名。`buildSessionArchive(files, modifiedAt)` 是内置 PKZIP 写入器：UTF-8 文件名、CRC32、每项优先 `CompressionStream('deflate-raw')`、不支持或压缩后更大时回退 Store。不要无故换成外部 zip 库。
 - JSONL 第一行必须是 `{type:'session',version:6,id,title,createdAt,updatedAt,workspaceId,workspaceName,aiVersion,exportedAt}`，其后每行一条持久化 v6 事件，`seq` 连续、`surfaceOp` 原样、末尾换行。改事件 schema 时 JSON、JSONL 必须同时更新。
 - 未来图片/二进制附件以 `{name:'attachments/<filename>',data:Uint8Array}` 加入 `buildSessionArchive` 的 files；ZIP 已按任意字节设计。不要把二进制转字符串/塞进 JSON，也不要改回多文件下载。
 
@@ -128,7 +128,7 @@ data = {
 - 编辑前读文件。优先小范围补丁，不要整文件重排。Windows 下工具输出可能受默认代码页影响，中文读写/输出用 UTF-8（Node/Python 默认更稳，PowerShell 注意编码）。
 - 最低验证：`node --check ai.js`、`node --check js/ai-client.js`、`node --check js/content.js`、`node --check js/markdown.js`（按改动选择），`git diff --check`，以及改过的文本文件无尾随空格。JSON/ZIP 用 `JSON.parse`、Python `zipfile` 或等价方式验证完整性（CRC、解压后大小、JSON↔JSONL events 一致）。
 - 现有仓库没有常驻测试框架。复杂改动做临时真实浏览器回归（headless Edge/Chromium + CDP 或等价），优先用 Node/Python 起本地静态服务。涉及 AI 流式时要 mock 代理和 Token（预置有效形状的 sessionStorage token），不要用真实付费请求；涉及 TTS 要 mock `/tools/tts` 并在 `Audio` 解码层面验证 WAV/PCM。
-- AI 回归必须覆盖：新请求写入事件 schema；旧 v1/v2/v3/v4 localStorage 与旧 IndexedDB 迁移；刷新后幂等；真实 UI 的思考和输出；重试/最终失败；模型切换；停止生成（有前缀→interrupted assistant/message、零内容→空 assistant/attempt、重试等待中停止→不发下一次请求、刷新与继续发送）；轨迹详情“原始”保留未渲染 Markdown、“JSON”树根/内部对象与数组可独立折叠展开且不丢数据；Markdown/复制导出；导出归档真实可解压。注意：
+- AI 回归必须覆盖：新请求写入事件 schema；旧 v1/v2/v3/v4 localStorage 与旧 IndexedDB 迁移；刷新后幂等；真实 UI 的思考和输出；重试/最终失败；模型切换；停止生成（有前缀→interrupted assistant/message、零内容→空 assistant/attempt、重试等待中停止→不发下一次请求、刷新与继续发送）；轨迹详情“原始”保留未渲染 Markdown、“JSON”树根/内部对象与数组可独立折叠展开且不丢数据；Markdown/复制导出；导出归档真实可解压且根目录 `tips.txt` 文案/编码精确。注意：
   - `waitFor` 等待页面/恢复完成不能只看 DOM 标签已存在（脚本还没跑完）；用历史渲染或 `.session-empty` 等状态。
   - `assistant/message` 的正文是异步流式追加；完成后 `.reasoning-body` 可能仍隐藏且内容为空，点 `.reasoning-row` 才懒填充，不能因此判定数据丢失。
   - 下载测试不能只检查点击；应拿到实际文件并用解压库验证。临时 `profile/`、下载包、日志、截图都放 `_tmp_*`，结束后按绝对路径确认删除，并在 status 确认无残留。

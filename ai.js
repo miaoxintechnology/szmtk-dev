@@ -53,7 +53,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.6';
+      var AI_VERSION = window.ZBAIVersion || '0.0.7';
+      var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
       var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
@@ -7308,7 +7309,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var encoder = new TextEncoder();
         var files = [
           { name: 'session.v6.json', data: encoder.encode(json) },
-          { name: 'session.v6.jsonl', data: encoder.encode(jsonl) }
+          { name: 'session.v6.jsonl', data: encoder.encode(jsonl) },
+          { name: 'tips.txt', data: encoder.encode(AI_SESSION_LOG_TIPS) }
         ];
         // Future binary attachments belong in this same list under attachments/<name>.
         try {
