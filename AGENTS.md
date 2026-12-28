@@ -22,7 +22,7 @@
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
 | 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.9.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
-| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.7`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
+| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.11`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
 | AI 会话历史格式 | `ai.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
 
@@ -31,7 +31,7 @@
 - **AI 不用 Git tag，也不用题库内容标签。** AI 版本只存在于代码、URL 的 `av=<当前版本>` 参数和资源缓存查询串中。
 - 打开 AI 页时，缺失或旧的 `av` 会被 `<head>` 中的同步脚本用 `history.replaceState` 改回当前版本；保留其他 query 和 hash，不新增历史、不刷新。
 - 共用模块（尤其 `js/markdown.js`）同时影响两端时，按实际影响同步递增两边版本；只是改题库而完全没碰 AI 时保持 AI 版本。
-- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.7`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`）。
+- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.11`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底）。
 
 ## 4. 题库内容、CDN 与域名
 
@@ -49,7 +49,8 @@
 - 生成中可点 `#stopBtn`（`aria-label`/`title`“停止生成”）取消：它中止当前 `AbortController`，也唤醒正在等待的重试计时；若已有可见 reasoning/text 前缀，冻结为 `assistant/message{...,interrupted:true}`，否则写空的 `assistant/attempt`，然后 `step/end` 与 `turn/end{reason:{kind:'aborted',reason:{kind:'user'}}}`。停止不是错误、不重试、不弹 `.turn-error`；停止后再次发送必须正常，且下一轮模型历史只带已停止回答的可见正文，不带其 reasoning。`openAIChatStream` 的 `handlers.signal` 必须传给 `proxyRequest`。
 - 朗读使用 DeepSeek TTS（`deepseekTTS` → 代理 `/tools/tts` → 上游 `https://api.deepseek.com/v1/tools/tts`），不是浏览器 `speechSynthesis`。参数：`voice_id:'stella'`、`format:'pcm'`、`filter_markdown:false`；输入是已渲染回答提取的纯文本；24 kHz/16-bit/单声道 PCM 封装 WAV。超过 10,000 计费字符要分段、按 4 条/32 MB LRU 缓存；取消用 `AbortSignal`。不要恢复 Web Speech 或把工具按钮文案读出来。
 - TTS 的“朗读”只读最终正式回答；停止生成留下的部分回答仍可朗读/复制其可见正文，但必须跳过 `.assistant-stopped` 这个 UI 标记。复制/TTS 只取正式正文，不包含 reasoning、错误、系统提示词或中间工具输出。分支/分叉要保留会话原始完整 `events`（包括 reasoning、attempt、usage、错误等）。
-- 以下交互是用户逐项验收过的存量功能，重构时不能无意改回：本地代码高亮、代码语言原样大小写、Ubuntu Mono 代码字体、八个 Markdown 扩展、滚动条延伸到底部且输入区悬浮覆盖、输入卡片背景 `surface 54%`、回到底部按钮、AI 字体缩放 80%–500%、可拖动侧栏/内容宽度。改相关代码后至少做一次真实浏览器回归。
+- 以下交互是用户逐项验收过的存量功能，重构时不能无意改回：本地代码高亮、代码语言原样大小写、Ubuntu Mono 代码字体、八个 Markdown 扩展、滚动条延伸到底部且输入区悬浮覆盖、输入卡片背景 `surface 40%`（`.composer-input` 本身透明）、回到底部按钮、AI 字体缩放 80%–500%、可拖动侧栏/内容宽度。改相关代码后至少做一次真实浏览器回归。
+- AI 主界面透明表面：除了原本透明的正文容器，所有有底色的内容块、控件和弹层也要用 `color-mix(..., transparent)`，不能只让 `.main`/`.sidebar` 透明后又在内部铺实色。`ai.css` 末尾的“主界面透明表面”段是统一覆盖：用户气泡、附件、行内代码/代码块与顶部语言条、增删行、表头、提示卡、mark、侧栏新会话/搜索/字号聚焦、各菜单/模型/用量浮层、发送/回到底部/返回题库、Toast、错误标签及悬停态都要保持 alpha < 1。百分比是原色保留量，不是给元素设 `opacity`；原声明留作旧内核兜底。模型滑条渐变、极小状态点、公式图片白底和 logo/品牌图标属于控件或媒体自身，不作为背景表面处理，**用户明确要求 logo 保持原样**。改完用真实浏览器的 canvas 读取 `backgroundColor` 的 alpha，浅深主题分别核对，并检查悬停态。
 
 ## 6. AI 会话历史 v6（类 DSH，必须遵守）
 
@@ -114,9 +115,10 @@ data = {
 
 - 轨迹中每个 `assistant/message`（或最终 `assistant/attempt`）是一个实际 DSH step 的合并行：标签“助手”，同一行/检查器里同时显示 reasoning 和 text，不能再拆回“思考行 + 输出行”。`stepNumber` 只给实际 step 行；system/user/model/error 是关联说明行，默认不算步。
 - 轨迹详情检查器固定五个页签：`概览 / 内容 / 用量 / 原始 / JSON`。`内容`（及概览预览）继续对 assistant 的 reasoning/text 走共享 Markdown 渲染；“原始”只显示未渲染纯文本，用 `<pre class="trajectory-inspector-pre trajectory-inspector-raw-text">` 的 `textContent` 展示，assistant 按持久化 `message.content` 块的原顺序分别显示“未渲染纯文本 · 思考/输出”，保留 `**`、`#`、反引号、代码围栏和字面 HTML，不能走 Markdown 渲染；其它记录显示其未渲染原文。`JSON` 页是数之谜 AI 专用的持久化事件视图，继续以 `trajectoryRawRecord(row)` 的 `{type,seq,time,data}` 为数据源（工具调用仍按 callId 合并 result，不增删 `surfaceOp`），用 `.trajectory-json-tree` 可折叠树呈现，不再用 `<pre>` 文本块。每个非空 object/array 对应 `.trajectory-json-node` 和一个 `.trajectory-json-toggle[aria-expanded][aria-controls]`，默认全部展开；折叠隐藏自己的 `.trajectory-json-children` 与 `.trajectory-json-closing`，行内只显示 `{…}` 或 `[…]`，内部节点可独立折叠且不改数据。数组索引不加引号，字符串用 `JSON.stringify` 转义，键/字符串/数字/布尔/null 按主题色区分；支持按钮原生 Enter/Space、`ArrowLeft` 折叠、`ArrowRight` 展开、`ArrowUp/ArrowDown` 在可见节点间移动焦点、Home/End。树自身 `max-height:300px` 且 `overflow:auto`（大对象内滚，窄屏不造成页面横向溢出），不能恢复为静态 JSON 文本框。
-- 主对话仍保留 DSH 的“一个助手、一步，两处呈现”：同一个 assistant 的 reasoning 在过程区单独显示为 `.reasoning-row`（可展开，只放思考），text 留在 `.assistant-body` 作为最终回答，两者不能混成一段正文；reasoning 行不是单独的 assistant turn、不创建额外 `step/start`，也不增加统计步数。只有轨迹页把同一 assistant 的 reasoning 和 text 合并到一张“助手”记录；不要因为轨迹合并就把主对话的思考行删掉或合并进回答。
+- 主对话仍保留 DSH 的“一个助手、一步，两处呈现”：同一个 assistant 的 reasoning 在过程区单独显示为 `.reasoning-row`（可展开，只放思考），text 留在 `.assistant-body` 作为最终回答，两者不能混成一段正文；reasoning 行不是单独的 assistant turn、不创建额外 `step/start`，也不增加统计步数。展开后的 `.reasoning-body` 必须用 `color-mix(in srgb, var(--surface-soft) 58%, transparent)` 的半透明底，保留左侧 2px 边线和圆角，让页面数学背景透出来；不能改回不透明的 `var(--surface-soft)`。只有轨迹页把同一 assistant 的 reasoning 和 text 合并到一张“助手”记录；不要因为轨迹合并就把主对话的思考行删掉或合并进回答。
 - `step/start` 的数量就是统计步数；`llm/retry*`、model selection、请求配置、system/user 不另计步。正常完成、重试成功、重试耗尽失败、停止生成各占一个 step；错误是 turn 的结果，不是额外 step。
 - 主对话中的 reason 面板按需展开：完成后思考正文是懒填充的，点“.reasoning-row”才显示；`.assistant-process-detail` 默认折叠。停止的过程保持可见（DSH 对 stopped 不折叠）：停止部分回答在正文末尾显示 `.assistant-stopped`“已停止”，过程摘要 `.turn-process-label` 为“已停止”；刷新后的停止显示从 v6 `interrupted` 或 aborted 结束原因投影，即使没持久化 assistant/message 也要在界面上可识别，不能用 `.turn-error` 冒充失败。改 UI 后同时检查鼠标点击、ARIA `aria-expanded`/`hidden`、键盘可达，以及刷新后从 v6 投影恢复。
+- 移动端软键盘/输入法兼容：`window.resize` 和 `visualViewport.resize/scroll` 只能调用 `schedulePopoverReposition`，下一帧按当前视口重新定位已打开的 `modelPickerPopover`、`usagePopover`、`workspacePickerMenu`、`conversationMoreMenu`、`workspaceActionsMenu`、`sessionActionsMenu`，不能像旧实现那样直接关闭。手机键盘弹出/收起只改变可视高度，旧 resize 关闭会让模型选择器点开即消失、字号菜单在调整时消失；关闭仍只由点外部、Esc、选择动作或切换会话/视图触发。`#aiFontDown/#aiFontUp` 的 `mousedown.preventDefault()` 保住 `#aiFontInput` 的焦点，`stepAiFontSize` 从输入框当前数字（含尚未 change 的值）±10 并立即保存，输入框 Enter/Esc 的原行为保留。模型浮层内按钮的 mousedown 也不抢搜索框焦点，使触屏选项点击不会被键盘收起打断。所有输入和菜单快捷键先判断 `isImeComposing(event)`（`event.isComposing || event.keyCode === 229`），组合输入中的 Enter/Esc/方向键交给输入法；模型搜索与轨迹搜索在 composition 期间不筛选、不重建输入框，compositionend 后用提交文本更新，轨迹搜索重绘后还要恢复焦点和光标。
 - 生成中发送按钮（`#sendBtn`）隐藏，主按钮换成同尺寸的 `#stopBtn`（蓝色圆形、`#i-stop` 方块，`aria-label`/`title`“停止生成”）；点击后先置 `turn.stopRequested` 并禁用为“正在停止生成…”，再 `AbortController.abort()`。停止请求或重试等待后，流式 `onReasoningDelta`/`onTextDelta` 必须拒绝旧增量，取消不得产生 `llm/retry`，重试等待必须用可被 abort 唤醒的计时；结案后恢复输入和 `#sendBtn`。
 - 导出“会话日志”必须保持为**一个 ZIP 文件**（一个浏览器下载），不是多个下载：外层文件名必须是 `zhibank-ai-session-<session id>.zip`（用 `conversation.id`，不含标题/时间戳；非法文件名字符才替换为 `_`），内部固定为 `session.v6.json`（pretty payload `{format:'zhibank-ai-session-log',version:6,exportedAt,session:{…},events}`）、`session.v6.jsonl` 与根目录 `tips.txt`。`tips.txt` 是 UTF-8 无 BOM、无尾随换行的纯文本，内容必须精确为 `💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。`（`AI_SESSION_LOG_TIPS`），提醒这不是标准 DSH 会话日志、仅形式相似且无法兼容；不要改文案、加前缀或扩展名。`buildSessionArchive(files, modifiedAt)` 是内置 PKZIP 写入器：UTF-8 文件名、CRC32、每项优先 `CompressionStream('deflate-raw')`、不支持或压缩后更大时回退 Store。不要无故换成外部 zip 库。
 - JSONL 第一行必须是 `{type:'session',version:6,id,title,createdAt,updatedAt,workspaceId,workspaceName,aiVersion,exportedAt}`，其后每行一条持久化 v6 事件，`seq` 连续、`surfaceOp` 原样、末尾换行。改事件 schema 时 JSON、JSONL 必须同时更新。

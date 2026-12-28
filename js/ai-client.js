@@ -187,6 +187,9 @@ async function getToken() {
   return refreshInFlight;
 }
 
+// getToken() 的 refreshInFlight 是全模块共用的：一个 TTS 或另一个请求可能也在等这次签发。
+// 所以停止生成不能直接把签发请求 abort 掉；这里只让当前调用者撤回等待，后台签发照常结束，
+// 下一个请求还能接着用。signal 触发后立刻 reject，页面不用等 token 到手才发现已经停了。
 function awaitToken(signal) {
   if (!signal) return getToken();
   if (signal.aborted) return Promise.reject(modelRequestError('请求已取消', 'ABORTED'));
@@ -226,6 +229,8 @@ function isRawRequestBody(body) {
 }
 
 async function proxyRequest(path, { method = 'POST', body = null, extraHeaders = {}, signal = null } = {}) {
+  // token 和 fetch 是两段等待。awaitToken 管前一段；拿完 token 若 signal 已 abort，
+  // fetch 会自己拒绝，最终都归成 ABORTED；调用方的重试表白名单里没有它。
   const token = await awaitToken(signal);
   const headers = new Headers(extraHeaders);
   // 放在 extraHeaders 之后设置，调用方不能用额外的同名头覆盖 JWT。
@@ -309,6 +314,9 @@ async function parseSSE(body, onChunk) {
       try {
         read = await reader.read();
       } catch (readError) {
+        // DOMException 的 code 是数字（AbortError 一般是 20）。早先写成 `readError.code` 会把
+        // 用户点停止抛出的浏览器异常原样漏出去；只认字符串业务码或我们挂的 stale 标记，
+        // 剩下的 AbortError/TimeoutError 统一压成下面两个模型错误码。
         if (readError && ((typeof readError.code === 'string' && readError.code) || readError.aiStaleRequest)) throw readError;
         const aborted = readError && readError.name === 'AbortError';
         const timedOut = readError && readError.name === 'TimeoutError';
@@ -391,6 +399,8 @@ export async function chatOpenAI(messages, model = 'deepseek-flash', options = {
 }
 
 export async function openAIChatStream(messages, options = {}, handlers = {}) {
+  // signal 放在 handlers 而不是 options：options 会被 openAIBody 展开进请求体，
+  // AbortSignal 不能 JSON 序列化；混进 options 既会脏请求体，改名或复制 options 时也容易丢。
   const signal = handlers.signal || null;
   const res = await proxyRequest('/openai/v1/chat/completions', {
     method: 'POST',

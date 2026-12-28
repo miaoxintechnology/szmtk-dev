@@ -15,6 +15,8 @@
     'https://gcore.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://testingcf.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://cdn.jsdmirror.com/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
+    // 前五个是按实测成功率/延迟排的；官方主域按用户要求只放它们后面、GitHub Raw 前面。
+    // 不要因为“官方”把它提前，也别删掉这行；它和前面的镜像不是同一档优先级。
     'https://cdn.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     // Last resort: GitHub Raw has no x-jsd-version response header. Use main
     // before a SemVer is known, then pin to the confirmed tag like the CDNs.

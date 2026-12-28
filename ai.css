@@ -1867,6 +1867,7 @@ body {
       user-select: none;
     }
     .turn-process:hover { color: var(--text-2); }
+    /* 停止的轮次在 DSH 里保持张开：摘要按钮只当状态行用，不能再点起来把过程藏掉。 */
     .turn-process:disabled { cursor: default; }
     .turn-process:disabled .turn-process-chevron { display: none; }
     .turn-process:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
@@ -1980,7 +1981,8 @@ body {
       padding: 10px 12px;
       border-left: 2px solid var(--line);
       border-radius: 0 8px 8px 0;
-      background: var(--surface-soft);
+      /* 展开后只留一层半透明底，别把页面数学背景整块盖死；深浅主题共用这一档。 */
+      background: color-mix(in srgb, var(--surface-soft) 58%, transparent);
       color: var(--text-2);
       font-size: 12.5px;
       line-height: 1.7;
@@ -2160,6 +2162,7 @@ body {
       font-size: 12px;
       line-height: 1.65;
     }
+    /* 已停止是中性状态，不是错误框；半截回答仍照常排版，只在最后贴这块小标记。 */
     .assistant-stopped {
       display: inline-block;
       padding: 0 6px;
@@ -2460,8 +2463,9 @@ body {
       border: 0;
       border-radius: var(--dsw-radius-panel);
       background: var(--dsw-specific-input-major);
-      /* Keep the floating composer readable while letting the page background show through. */
-      background: color-mix(in srgb, var(--surface) 54%, transparent);
+      /* 上面那行给不支持 color-mix 的旧内核兜底；现代浏览器只铺 40% 的 surface，
+         让下方数学背景更明显地透出来，但别低到影响输入文字和图标的对比。 */
+      background: color-mix(in srgb, var(--surface) 40%, transparent);
       --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
       box-shadow: var(--dsw-elevation-soft);
     }
@@ -2530,6 +2534,7 @@ body {
     .send-btn:hover:not(:disabled) { background: var(--blue-hover); }
     .send-btn:active:not(:disabled) { transform: scale(.96); }
     .send-btn:disabled { opacity: .38; cursor: default; }
+    /* .send-btn 的 inline-grid 会盖掉 UA 对 [hidden] 的 display:none，所以这里要显式让位。 */
     .send-btn[hidden] { display: none; }
     .send-btn .icon { width: 17px; height: 17px; }
     .stop-btn .icon { width: 18px; height: 18px; }
@@ -3262,6 +3267,8 @@ body {
       overflow-wrap: anywhere;
       scrollbar-width: thin;
     }
+    /* JSON 检查器不用第三方高亮：必须保留真实 button/aria-expanded 供点击和读屏操作。
+       整棵树自己滚，不能把 322px 的检查器横向撑破。 */
     .trajectory-json-tree {
       box-sizing: border-box;
       max-height: 300px;
@@ -3789,6 +3796,68 @@ body {
     @media (max-width: 860px) {
       .sidebar { background: color-mix(in srgb, var(--sidebar-bg) 62%, transparent); }
     }
+
+    /* AI 主界面透明表面：主区和侧栏透明之后，里面这些块仍各自铺了一整层实色，会把背景再挡住。
+       这里只降低填充色的强度，文字、图标、边框、阴影不动；每个百分比都是“原色保留多少”，
+       不是给整个元素加 opacity。上面的原声明留给不支持 color-mix 的旧内核兜底。 */
+
+    /* 正文里的阅读块：气泡、附件、代码、表格和提示卡要有区别，但都不能把纸面盖死。 */
+    .user-bubble { background: color-mix(in srgb, var(--bubble) 58%, transparent); }
+    .attachment { background: color-mix(in srgb, var(--surface) 58%, transparent); }
+    .attachment-mark { background: color-mix(in srgb, var(--surface-soft) 58%, transparent); }
+    .assistant-body code { background: color-mix(in srgb, var(--code-bg) 64%, transparent); }
+    .md-code-block { background: color-mix(in srgb, var(--dsw-alias-markdown-code-block) 58%, transparent); }
+    /* 顶栏叠在代码块上，两层会相乘；顶栏本身取低一些，合成后仍能看出下面的背景。 */
+    .md-code-bar { background: color-mix(in srgb, var(--dsw-alias-markdown-code-block-banner) 46%, transparent); }
+    .md-code-block .hljs-addition { background: color-mix(in srgb, var(--md-code-addition-bg) 58%, transparent); }
+    .md-code-block .hljs-deletion { background: color-mix(in srgb, var(--md-code-deletion-bg) 58%, transparent); }
+    .assistant-body mark { background: color-mix(in srgb, var(--blue-soft) 58%, transparent); }
+    .assistant-body th { background: color-mix(in srgb, var(--surface-soft) 58%, transparent); }
+    .hint-card { background: color-mix(in srgb, var(--blue-soft) 58%, transparent); }
+
+    /* 侧栏的小控件和浮层：按钮保留轻底色，弹层比正文块稍实一点，保证小字可读。 */
+    .new-chat { background: color-mix(in srgb, var(--elevated) 55%, transparent); }
+    .new-chat:hover { background: color-mix(in srgb, var(--elevated-hover) 55%, transparent); }
+    .workspace-search { background: color-mix(in srgb, var(--surface) 58%, transparent); }
+    .ai-font-input:focus { background: color-mix(in srgb, var(--surface) 48%, transparent); }
+    .view-options-menu,
+    .workspace-actions-menu,
+    .workspace-picker-menu,
+    .model-picker-popover,
+    .usage-popover {
+      background: color-mix(in srgb, var(--surface) 76%, transparent);
+    }
+    html[data-theme="dark"] .workspace-picker-menu,
+    html[data-theme="dark"] .model-picker-popover,
+    html[data-theme="dark"] .usage-popover {
+      background: color-mix(in srgb, var(--elevated) 76%, transparent);
+    }
+
+    /* 实色按钮和小浮件也不需要铺满：只降底色，图标/文字仍保持原来的不透明色。 */
+    .send-btn { background: color-mix(in srgb, var(--blue) 90%, transparent); }
+    .send-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--blue-hover) 90%, transparent); }
+    .back-to-bottom { background: color-mix(in srgb, var(--dsw-alias-button-floating-fill) 76%, transparent); }
+    .back-to-bottom:hover { background: color-mix(in srgb, var(--dsw-alias-button-floating-hover) 76%, transparent); }
+    .back-to-bank {
+      border-color: color-mix(in srgb, #1a6b76 86%, transparent);
+      background: color-mix(in srgb, #1a6b76 86%, transparent);
+    }
+    .back-to-bank:hover {
+      border-color: color-mix(in srgb, #124f58 86%, transparent);
+      background: color-mix(in srgb, #124f58 86%, transparent);
+    }
+    html[data-theme="dark"] .back-to-bank {
+      border-color: color-mix(in srgb, #7c3aed 86%, transparent);
+      background: color-mix(in srgb, #7c3aed 86%, transparent);
+    }
+    html[data-theme="dark"] .back-to-bank:hover {
+      border-color: color-mix(in srgb, #8b5cf6 86%, transparent);
+      background: color-mix(in srgb, #8b5cf6 86%, transparent);
+    }
+    .toast { background: color-mix(in srgb, var(--toast-bg) 86%, transparent); }
+    .trajectory-tag.is-error { background: color-mix(in srgb, #c94040 84%, transparent); }
+    html[data-theme="dark"] .trajectory-tag.is-error { background: color-mix(in srgb, #c94040 84%, transparent); }
+
     @media print { #math-bg { display: none !important; } }
 
     /* ---------------- 正文用仓库自带的 Noto Sans SC，代码保留等宽字体 ---------------- */

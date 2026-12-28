@@ -14,7 +14,7 @@
       var toast = document.getElementById('toast');
       var toastTimer = null;
       // 与题库共用 js/markdown.js：AI 的回答正文走同一个渲染器。
-var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
+      var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       window.ZBAIMarkdown = assistantMarkdown;
 
       var thread = document.querySelector('.thread');
@@ -53,7 +53,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.7';
+      var AI_VERSION = window.ZBAIVersion || '0.0.11';
+      // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
+      // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
       var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
@@ -146,6 +148,43 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       var trajectoryJsonTreeUid = 0;
       var assistantProcessUid = 0;
       var openPopoverKind = null;
+      var popoverAnchorFrame = 0;
+
+      // Enter during a Chinese/Japanese IME session confirms a candidate, and Escape cancels it.
+      // Those keys must reach the IME only; handling them as app shortcuts would send the message
+      // or close the panel the user is still typing into. keyCode 229 covers older mobile IMEs
+      // that do not set isComposing consistently.
+      function isImeComposing(event) {
+        return !!(event && (event.isComposing || event.keyCode === 229));
+      }
+
+      // Soft keyboards fire resize (and sometimes visualViewport resize/scroll) merely to resize
+      // the visible area. Closing transient UI here made the model picker vanish as soon as it
+      // opened, and closed the font menu during adjustment. Keep those panels open and re-anchor
+      // them after the keyboard/layout settles; outside click, Escape and choosing an action still
+      // own dismissal. Re-anchoring in one rAF also avoids measuring intermediate keyboard frames.
+      function repositionOpenPopovers() {
+        if (modelPickerPopover) positionModelPicker();
+        if (usagePopover) positionUsagePopover();
+        if (workspacePickerMenu && !workspacePickerMenu.hidden) positionWorkspacePickerMenu();
+        if (conversationMoreMenu && !conversationMoreMenu.hidden) positionConversationMoreMenu();
+        if (workspaceActionsMenu && !workspaceActionsMenu.hidden) positionWorkspaceActionsMenu();
+        if (sessionActionsMenu && !sessionActionsMenu.hidden) positionSessionActionsMenu();
+      }
+
+      function schedulePopoverReposition() {
+        if (popoverAnchorFrame) return;
+        popoverAnchorFrame = window.requestAnimationFrame(function () {
+          popoverAnchorFrame = 0;
+          repositionOpenPopovers();
+        });
+      }
+
+      window.addEventListener('resize', schedulePopoverReposition);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', schedulePopoverReposition);
+        window.visualViewport.addEventListener('scroll', schedulePopoverReposition);
+      }
 
       // 用示例回复的助手头像和结构作为消息模板，示例对话本身不再显示。
       var assistantTemplate = null;
@@ -183,6 +222,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       function syncSendState() {
         var busy = chat.busy;
         var stopping = busy && !!(chat.turn && chat.turn.stopRequested);
+        // 发送和停止共用右下角同一个圆形主按钮的位置。忙碌时把发送藏起来、让停止顶上来，
+        // 不额外加一颗按钮挤模型选择器；结案恢复发送时也不会因为按钮数量变化让工具栏跳动。
         sendBtn.hidden = busy;
         sendBtn.disabled = busy || !input.value.trim();
         sendBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
@@ -216,16 +257,25 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return true;
       }
 
+      // 生成可能卡在拿 token、等响应头、读 SSE 或重试 setTimeout 任一处。点停止只负责
+      // 记下意图并 abort；这些等待各自醒来后，历史记录统一在 startResponse 的 catch 里写。
+      // 不靠 error.code 判断是不是用户停止：读流时浏览器抛 DOMException，它的 code 还是数字，
+      // 包一层又可能变成 ModelRequestError，只有 turn.stopRequested 不会随异常形态变。
       function stopGeneration() {
         if (!chat.busy || !chat.turn || chat.turn.stopRequested) return;
         var turn = chat.turn;
+        // stopRequested 是这一轮会被怎样收尾的唯一依据；stopping 只负责按钮这一小段时间的文案。
+        // 两者分开，是因为结案时 finishTurn 会清 stopping，但历史里仍然需要知道这是用户停止。
         turn.stopRequested = true;
         turn.stopping = true;
         setTurnRetryStatus(turn, '');
         syncSendState();
         try {
           if (turn.controller) turn.controller.abort();
-        } catch (error) {}
+        } catch (error) {
+          // 原生 abort() 不该抛；要是某个旧内核或替代实现抛了，意图已经记在 turn 上，
+          // 后面 check 到 stopRequested 仍会走停止结案，不能在这里把按钮状态退回去。
+        }
       }
 
       function newId(prefix) {
@@ -737,20 +787,44 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         setAiFontSize(number);
       }
 
+      function stepAiFontSize(delta) {
+        var base = resolveAiFontSize(aiPreferences.fontSize);
+        if (aiFontInput) {
+          // The buttons keep focus in the number field, so its typed value has not gone through
+          // change/blur yet. Step from what is visibly in the field, not from the older saved value.
+          var raw = aiFontInput.value.trim();
+          var number = Number(raw);
+          if (raw && Number.isFinite(number)) base = resolveAiFontSize(number);
+        }
+        setAiFontSize(base + delta);
+      }
+
       function initAiFontSizeControl() {
         syncAiFontSize();
+        // A mouse/touch press on these buttons must not blur the number field. Otherwise the
+        // soft keyboard closes and the menu moves between pointerdown and pointerup, so the
+        // click can be lost (or the keyboard keeps bouncing on every +/−). Keyboard users still
+        // reach both buttons normally; only a pointer press suppresses focus transfer.
+        [aiFontDown, aiFontUp].forEach(function (button) {
+          if (!button) return;
+          button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+        });
         if (aiFontDown) aiFontDown.addEventListener('click', function (event) {
           event.stopPropagation();
-          setAiFontSize(resolveAiFontSize(aiPreferences.fontSize) - AI_FONT_SIZE_STEP);
+          stepAiFontSize(-AI_FONT_SIZE_STEP);
         });
         if (aiFontUp) aiFontUp.addEventListener('click', function (event) {
           event.stopPropagation();
-          setAiFontSize(resolveAiFontSize(aiPreferences.fontSize) + AI_FONT_SIZE_STEP);
+          stepAiFontSize(AI_FONT_SIZE_STEP);
         });
         if (aiFontInput) {
-          aiFontInput.addEventListener('change', function () { setAiFontSizeValue(this.value); });
+          aiFontInput.addEventListener('change', function (event) {
+            if (isImeComposing(event)) return;
+            setAiFontSizeValue(this.value);
+          });
           aiFontInput.addEventListener('keydown', function (event) {
             event.stopPropagation();
+            if (isImeComposing(event)) return;
             if (event.key === 'Enter') {
               event.preventDefault();
               setAiFontSizeValue(this.value);
@@ -792,6 +866,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return failure;
       }
 
+      // DSH 的结束原因不止 completed/max-tokens/error。aborted 如果不认 reason，就看不出是用户
+      // 自己停的、父 agent 取消的还是会话被释放；hook 还会带一段人看的解释。这里只收已知种类，
+      // 不从坏数据里拼个半残原因出来。blocked/interrupted/forked 目前只会从导入的日志读到。
       function normalizeTurnEndCancelCause(raw) {
         if (!isHistoryObject(raw) || typeof raw.kind !== 'string') return null;
         if (raw.kind === 'user' || raw.kind === 'parent' || raw.kind === 'disposed' || raw.kind === 'legacy') {
@@ -1162,9 +1239,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return normalizeReplayState({ response: response });
       }
 
+      // 正常成功时，openAIChatStream 会把所有东西组装成 result 返回，replayState 可以从那里取。
+      // 用户点停止时 promise 是 reject，拿不到 result；所以每来一个 chunk 就先记住已经露出的
+      // 响应级元数据。usage 也一起记，因为有的服务端会在最终结束前单独发一条只带 usage 的 chunk。
       function captureStreamMetadata(turn, chunk) {
         if (!isHistoryObject(chunk)) return;
         var meta = turn.streamMeta || {};
+        // 后面的 usage chunk 往往不带完整的 id/model，只在字段真的出现时覆盖，别把前面记下的擦掉。
         if (typeof chunk.id === 'string' && chunk.id) meta.id = chunk.id;
         if (typeof chunk.object === 'string' && chunk.object) meta.object = chunk.object;
         if (typeof chunk.created === 'number' && isFinite(chunk.created)) meta.created = chunk.created;
@@ -1183,6 +1264,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
       }
 
+      // streamMeta 是流式过程中的可空集合，不能整块塞进历史。固定挑 DSH ReplayEnvelope 的
+      // response 允许的这几个响应级字段；provider 没发的字段就不存在，不补默认值。
       function replayStateFromStreamMeta(meta) {
         if (!isHistoryObject(meta)) return null;
         var response = {};
@@ -1217,6 +1300,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           if (replayState) data.message.source.replayState = replayState;
         }
         if (options.timeKnown === false) data.timeKnown = false;
+        // interrupted 只能挂在留下来的 assistant/message 上。失败 attempt 不是表层回答，
+        // 即使它是被停下来的，也仍由 assistant/attempt 表示。
         if (options.interrupted === true && options.attempt !== true) data.interrupted = true;
         var finishReason = normalizeHistoryFinishReason(options.finishReason);
         if (finishReason) data.finishReason = finishReason;
@@ -1723,6 +1808,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             if (typeof timing.decodeMs === 'number') assistant.decodeMs = timing.decodeMs;
             if (data.finishReason) assistant.finishReason = historyFinishReasonKind(data.finishReason);
             if (data.usage) assistant.usage = data.usage;
+            // interrupted 是事件自己的标记，要跟着 assistant 留到界面；它不是 error，
+            // 所以后面按 error 走的分支碰不到它。
             if (data.interrupted === true) assistant.interrupted = true;
             if (turnPrompts[data.turn]) {
               assistant.systemPrompt = turnPrompts[data.turn].text;
@@ -1773,6 +1860,10 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
                 stopped.turnDurationMs = Math.max(0, event.time - stoppedStart.time);
               }
             } else {
+              // 一个可见块都没收到就停了：历史只能留下空的 assistant/attempt，不能伪造成
+              // assistant/message，不然下一轮会凭空多出一条空的 assistant 历史。这里造的对象
+              // 只存在于运行时的 messages 里，刷新时同样由 aborted 结束原因再投影出来；
+              // syntheticStopped 让它绝不被 priorRequestMessages 发给模型。
               var stoppedWithoutContent = {
                 role: 'assistant', content: '', turn: data.turn, time: event.time,
                 turnStatus: 'aborted', interrupted: true, syntheticStopped: true,
@@ -2623,8 +2714,11 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           firstDeltaAt: null,
           reasoningStartedAt: null,
           reasoningEndedAt: null,
+          // 这个 controller 管整轮（含多次重试），不会换新对象。停止后 signal 一直保持 aborted，
+          // 因此后面的 API 调用会在入口就被拦住，而不是误以为还可以继续发。
           controller: typeof window.AbortController === 'function' ? new window.AbortController() : null,
           stopRequested: false,
+          // 流式中断时 openAIChatStream 不会返回 result，只能靠途中攒下的这两个值落盘。
           streamMeta: null,
           streamUsage: null,
           generation: chat.generation,
@@ -2641,6 +2735,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       }
 
       function resetAssistantAttempt(turn) {
+        // 重试算新的 attempt：上一次的部分文字、思考、usage、元数据和计时都不能混进来。
+        // controller/stopRequested 不在清理范围，取消的是整轮，不是只取消某次尝试。
         turn.text = '';
         turn.reasoning = '';
         turn.reasoningSeen = false;
@@ -2954,6 +3050,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
           if (node.nodeType !== 1) return;
           var tag = node.tagName;
+          // “已停止”只是界面状态，不能混进朗读文本；但前面真实的半截回答可以读。
           if (node.matches && node.matches('.md-code-bar,.footnote-backref,button,script,style,.katex,.assistant-stopped')) return;
           if (tag === 'BR') { chunks.push('\n'); return; }
           if (tag === 'IMG') {
@@ -3333,6 +3430,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           : null;
         if (promptInfo && !host.querySelector('.process-injections')) renderAssistantInjections(element, promptInfo);
         if (terminal) {
+          // 停止不是普通完成：摘要不报耗时，只留“已停止”，也不折起来，用户得看得到自己停在哪一截。
+          // 错误仍走下面原来的折叠失败摘要，两者别混成一种状态。
           setAssistantProcessExpanded(element, message.turnStatus === 'aborted');
           if (message.turnStatus === 'aborted') {
             summary.disabled = true;
@@ -4398,13 +4497,25 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         search.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="model-picker-search-input" type="text" role="searchbox" aria-label="搜索模型…" aria-controls="modelPickerOptions" placeholder="搜索模型…" autocomplete="off" spellcheck="false"><button class="model-picker-search-clear" type="button" aria-label="清空模型搜索" hidden>&times;</button>';
         var searchInput = search.querySelector('.model-picker-search-input');
         var searchClear = search.querySelector('.model-picker-search-clear');
-        searchInput.addEventListener('input', function () { filterModelPickerOptions(panel); });
+        var searchComposing = false;
+        searchInput.addEventListener('compositionstart', function () { searchComposing = true; });
+        searchInput.addEventListener('compositionend', function () {
+          searchComposing = false;
+          filterModelPickerOptions(panel);
+        });
+        // Filter only on committed text. Pinyin letters are not a model query, and hiding options
+        // as they arrive is distracting while the IME candidate list is still open.
+        searchInput.addEventListener('input', function (event) {
+          if (searchComposing || isImeComposing(event)) return;
+          filterModelPickerOptions(panel);
+        });
         searchClear.addEventListener('click', function () {
           searchInput.value = '';
           filterModelPickerOptions(panel);
           searchInput.focus({ preventScroll: true });
         });
         search.addEventListener('keydown', function (event) {
+          if (isImeComposing(event)) return;
           if (event.key === 'ArrowDown') {
             var first = panel.querySelector('[data-model-option]:not([hidden])');
             if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
@@ -4466,6 +4577,13 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
         panel.appendChild(rootPane);
         panel.appendChild(modelPane);
+        // Buttons inside this dialog act without taking focus from its search field. On a phone
+        // that keeps the keyboard from closing and reflowing the option between down and up;
+        // the click still runs, and modelCell/searchClear explicitly focus the field they open.
+        panel.addEventListener('mousedown', function (event) {
+          if (event.button !== 0 || !event.target.closest) return;
+          if (event.target.closest('button')) event.preventDefault();
+        });
         document.body.appendChild(panel);
         modelPickerPopover = panel;
         modelPickerBtn.setAttribute('aria-expanded', 'true');
@@ -4486,6 +4604,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeModelPicker(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (event.key !== 'Escape' || !modelPickerPopover) return;
         event.preventDefault();
         if (modelPickerPopover.getAttribute('data-pane') === 'model') {
@@ -4494,10 +4613,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
         closeModelPicker(true);
       });
-      window.addEventListener('resize', function () {
-        if (modelPickerPopover) closeModelPicker(false);
-      });
-
       document.addEventListener('click', function (event) {
         if (!usagePopover) return;
         if (usagePopover.contains(event.target)) return;
@@ -4505,6 +4620,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeUsagePopover(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (event.key !== 'Escape' || !usagePopover) return;
         event.preventDefault();
         closeUsagePopover(true);
@@ -4513,10 +4629,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         if (usagePopover) closeUsagePopover(false);
         updateBackToBottomButton();
       }, { passive: true });
-      window.addEventListener('resize', function () {
-        if (usagePopover) closeUsagePopover(false);
-      });
-
       function createUserTurn(text, time) {
         var userTurn = document.createElement('div');
         userTurn.className = 'user-turn';
@@ -4558,6 +4670,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var element = assistantTemplate.cloneNode(true);
         var isError = !!(message.error && typeof message.error.message === 'string');
         var isInterrupted = !isError && message.interrupted === true;
+        // stopped 必须独立于 error：停止不弹红框、不进失败统计；它的“已停止”标记只贴在
+        // 渲染后的正文末尾，不在 message.content 里，复制和发给模型时都不会带上。
         element.setAttribute('data-status', isError ? 'error' : (isInterrupted ? 'stopped' : 'done'));
         element.removeAttribute('aria-busy');
         var body = element.querySelector('.assistant-body');
@@ -4981,6 +5095,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeWorkspacePicker(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (!workspacePickerMenu || workspacePickerMenu.hidden) return;
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -4998,10 +5113,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         event.preventDefault();
         items[index].focus();
       });
-      window.addEventListener('resize', function () {
-        if (workspacePickerMenu && !workspacePickerMenu.hidden) closeWorkspacePicker(false);
-      });
-
       function formatTrajectoryClock(timestamp) {
         var date = new Date(timestamp);
         if (isNaN(date.getTime())) return '—';
@@ -5329,6 +5440,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       }
 
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (event.key !== 'Escape' || !trajectorySelectedRowId || !trajectoryView || trajectoryView.hidden || activeSessionView !== 'trajectory') return;
         event.preventDefault();
         closeTrajectoryInspector(true);
@@ -5364,11 +5476,16 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         return first;
       }
 
+      // JSON 页故意不把 JSON.stringify(raw, null, 2) 塞进 <pre>：日志的对象层级多，
+      // 得能按分支收起来看。整棵树一次建好，点箭头只切 class/hidden、不重画检查器，
+      // 这样收起某支不会把别的分支的展开状态和焦点冲掉。
       function appendTrajectoryJsonTree(container, rootValue) {
         var tree = document.createElement('div');
         tree.className = 'trajectory-json-tree';
         tree.setAttribute('role', 'group');
         tree.setAttribute('aria-label', '可折叠的 JSON 树');
+        // 所有键、值都用 textContent 写进独立的 span，不拼 HTML：事件里的字符串可能带 < 或 &，
+        // 回放旧日志时也不能让它变成页面结构。
         function valueKind(value) {
           if (Array.isArray(value)) return 'array';
           return value !== null && typeof value === 'object' ? 'object' : '';
@@ -5414,9 +5531,12 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }
         function buildNode(key, value, depth, last) {
           var kind = valueKind(value);
+          // 按 JSON.stringify 的规则：对象里值为 undefined 的键不显示，数组里的空位补成 null，
+          // 否则画出来的下标或字段数会跟实际 JSON 对不上。
           var childKeys = kind === 'array' ? null : (kind === 'object' ? Object.keys(value).filter(function (name) { return value[name] !== undefined; }) : []);
           var count = kind === 'array' ? value.length : (kind === 'object' ? childKeys.length : 0);
           if (!kind || !count) {
+            // 空对象/空数组和原始值没有可折的内容，直接当叶子，别造一个永远打不开的箭头。
             var leaf = document.createElement('div');
             leaf.className = 'trajectory-json-leaf';
             leaf.style.paddingLeft = (depth * 14) + 'px';
@@ -5446,6 +5566,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           toggle.className = 'trajectory-json-toggle';
           toggle.setAttribute('aria-expanded', 'true');
           toggle.setAttribute('aria-controls', groupId);
+          // 标签里带字段名和数量，折叠后读屏仍知道这按钮管的是哪一块、里面有多少项。
           var subject = key === null ? '根节点' : (typeof key === 'number' ? String(key) : JSON.stringify(String(key)));
           var countLabel = kind === 'array' ? count + ' 项' : count + ' 个字段';
           function updateToggle(expanded) {
@@ -5454,6 +5575,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             toggle.setAttribute('aria-label', action);
             toggle.title = action;
           }
+          // 默认全展开。日志一般只有几十个节点，进来能直接读比逐层点开强；
+          // 想先看整体形态就点根节点收起，想留哪一块就只收别的分支。
           updateToggle(true);
           toggle.innerHTML = '<svg class="icon trajectory-json-chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
           row.appendChild(toggle);
@@ -5464,6 +5587,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           row.appendChild(bracket);
           var summary = document.createElement('span');
           summary.className = 'trajectory-json-summary';
+          // 展开时只有开括号；收起后同一行补上 …} / …]，行高不变，不把整棵树挤一下。
           summary.textContent = kind === 'array' ? '…]' : '…}';
           row.appendChild(summary);
           var children = document.createElement('div');
@@ -5490,6 +5614,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           closing.appendChild(closeBracket);
           appendComma(closing, last);
           function setCollapsed(collapsed) {
+            // 不拆子节点，只切 hidden 和 class：再展开时原来的内部折叠状态还在，
+            // 也不用为一次点击重建整棵几百个节点的 DOM。
             node.classList.toggle('is-collapsed', collapsed);
             children.hidden = collapsed;
             closing.hidden = collapsed;
@@ -5510,6 +5636,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               return;
             }
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+            // 上下跳转只算当前看得见的箭头；用布局盒过滤，被父级 hidden 的孙节点不会抢到焦点。
             var visibleToggles = Array.prototype.slice.call(tree.querySelectorAll('.trajectory-json-toggle')).filter(function (candidate) {
               return candidate.getClientRects().length > 0;
             });
@@ -5673,6 +5800,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
         }
         function appendAssistantRawText() {
+          // “原始”直接拿落盘 message.content 的块数组，不拿 selectedRow.reasoning/output 拼。
+          // 后两者是给渲染和分组用的：同一类块会被合并，块与块的原始先后会丢。只有很旧的
+          // 行没有 eventData 时才退回那两个字段。
           var blocks = selectedRow.eventData && selectedRow.eventData.message && selectedRow.eventData.message.content;
           var hasContent = false;
           if (Array.isArray(blocks)) {
@@ -5786,6 +5916,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         } else if (selectedTab === 'raw') {
           if (selectedRow.kind === 'assistant') appendAssistantRawText();
           else {
+            // 非 assistant 没有 Markdown 与纯文本两份表示；detail 本来就是原文，同样用
+            // pre.textContent 放，不能因为切到“原始”又跑去把内容当 Markdown 渲染。
             appendSectionLabel('未渲染纯文本');
             var rawText = selectedRow.detail || '（无内容）';
             if (selectedRow.kind === 'tool' && selectedRow.toolStatus === 'pending') rawText += '\n\n工具尚未返回结果。';
@@ -5793,6 +5925,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
           inspector.appendChild(panel);
         } else {
+          // JSON 只负责“长这样”；要读正文去“内容”，要看未渲染的原文去“原始”。
+          // raw 仍用原“原始”页的 trajectoryRawRecord，字段不能因为换了个视图就变。
           appendSectionLabel('持久化原始事件 · JSON');
           var raw = trajectoryRawRecord(selectedRow);
           appendTrajectoryJsonTree(panel, raw);
@@ -5932,11 +6066,22 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         searchInput.autocomplete = 'off';
         searchInput.spellcheck = false;
         searchInput.value = trajectorySearch;
-        searchInput.addEventListener('input', function () {
+        var searchComposing = false;
+        searchInput.addEventListener('compositionstart', function () { searchComposing = true; });
+        searchInput.addEventListener('compositionend', function () {
+          searchComposing = false;
+          trajectorySearch = searchInput.value;
+          renderTrajectoryView(conversation);
+        });
+        searchInput.addEventListener('input', function (event) {
+          // This view rebuilds the input on search. Doing that for every pinyin keystroke aborts
+          // the IME session, so filter only after compositionend commits the candidate text.
+          if (searchComposing || isImeComposing(event)) return;
           trajectorySearch = searchInput.value;
           renderTrajectoryView(conversation);
         });
         searchInput.addEventListener('keydown', function (event) {
+          if (isImeComposing(event)) return;
           if (event.key !== 'Escape' || !trajectorySearch) return;
           event.preventDefault();
           event.stopPropagation();
@@ -6441,6 +6586,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeConversationMoreMenu(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (!conversationMoreMenu || conversationMoreMenu.hidden) return;
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -6458,8 +6604,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         event.preventDefault();
         items[index].focus();
       });
-      window.addEventListener('resize', function () { closeConversationMoreMenu(false); });
-
       function appendWorkspaceHeading(workspace, depth, expanded, topGap) {
         var group = document.createElement('div');
         group.className = 'workspace-group' + (topGap ? ' sub' : '');
@@ -7307,6 +7451,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         var sessionId = String(conversation.id || 'unknown').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
         var archiveName = 'zhibank-ai-session-' + sessionId + '.zip';
         var encoder = new TextEncoder();
+        // tips.txt 是给拿到压缩包的人/外部工具看的说明，不是会话事件，既不进 JSON 的 events，
+        // 也不改 JSONL 头。保留独立的纯文本文件，读日志的程序可以按名字忽略它。
         var files = [
           { name: 'session.v6.json', data: encoder.encode(json) },
           { name: 'session.v6.jsonl', data: encoder.encode(jsonl) },
@@ -7462,6 +7608,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       function finishTurn(turn) {
         turn.thinking = false;
+        // stopping 只是按钮上“正在停止…”那段过渡；真正的取消意图 stopRequested 还要留给
+        // 尚未退出的回调继续判断，所以这里只清前者。
         turn.stopping = false;
         turn.element.removeAttribute('aria-busy');
         chat.busy = false;
@@ -7515,6 +7663,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
       }
 
       function recordStoppedTurn(conversation, turn, stoppedAt) {
+        // 结案顺序按 DSH：先决定这一轮是“已交付的半截回答”还是“没交付的尝试”，
+        // 再 close step、最后 turn/end aborted。两条路都不写 error，也不进重试。
         var reasoningEnd = turn.reasoningEndedAt === null ? stoppedAt : turn.reasoningEndedAt;
         var reasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
         var timing = {};
@@ -7522,6 +7672,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         if (turn.firstDeltaAt !== null) timing.decodeMs = Math.max(0, stoppedAt - turn.firstDeltaAt);
         var hasPartialContent = !!(turn.reasoning || turn.text);
         if (hasPartialContent) {
+          // interrupted 是 surface assistant/message 的标记；aborted 的原因放 turn/end，不在
+          // 这里再补一个 finishReason。usage/replayState 只用流里已经收到的那些，拿不到就空着。
           var interruptedData = createAssistantHistoryData(
             turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
             turn.reasoningSeen ? turn.reasoning : '', turn.text,
@@ -7534,12 +7686,16 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           );
           appendConversationEvent(conversation, 'assistant/message', interruptedData, stoppedAt);
         } else {
+          // 什么都没有时不能写一条空的 assistant/message（模型历史会多一条空回复）。
+          // DSH 也把这种取消落成 assistant/attempt，它不算已交付内容。
           var stoppedAttempt = createAssistantHistoryData(
             turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
             '', '', { attempt: true }
           );
           appendConversationEvent(conversation, 'assistant/attempt', stoppedAttempt, stoppedAt);
         }
+        // 目前发送流程一轮只跑一个模型 step，所以所有分支都写 1；将来有工具/多步后
+        // 这里应该跟着当时真正的 step 编号走，不然轨迹会把步骤记错。
         appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, stoppedAt);
         appendConversationEvent(conversation, 'turn/end', {
           turn: turn.turnNumber,
@@ -7549,6 +7705,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         saveHistoryState();
       }
 
+      // 重试退避原来是裸的 setTimeout。退避可以到 10 秒，用户按下停止后不该还盯着
+      // “后重试…”等计时走完。这里把 abort 变成 Promise 的提前完成信号，醒来以后
+      // 由调用方看 stopRequested 决定是继续重试还是抛给停止结案。
       function waitForTurnDelay(turn, delayMs) {
         return new Promise(function (resolve) {
           var controller = turn.controller;
@@ -7558,6 +7717,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           }
           var timer = null;
           function finish() {
+            // 两个出口清同一个 timer、摘同一个监听；谁先来谁收尾，Promise 不会走两次。
             if (timer !== null) clearTimeout(timer);
             controller.signal.removeEventListener('abort', finish);
             resolve();
@@ -7591,6 +7751,9 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           return errorFailureRecord(error, normalizeTurnError(error), 'UNKNOWN');
         }
 
+        // abort 只是断开连接，不代表回调就不会再来：已经排进事件队列的 delta、已经 resolve
+        // 的成功结果都可能在点击之后进入这里。每个入口都重新确认“还是这一轮、且没停”，
+        // 这样只有最外层 catch 能写停止历史，不会成功和取消各写一半。
         function callModel(client) {
           if (turn.stopRequested) throw stoppedGenerationError();
           if (!isCurrentTurn(turn)) throw STALE_REQUEST;
@@ -7653,6 +7816,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           });
         }
 
+        // 重试沿用同一个 turn 和 controller，不会另开一轮。点了停止就不再发下一次尝试：
+        // 已经写下的 llm/retry 是真实发生过的等待，可以留在日志里；retry-started 和下一枪不能。
         async function runModelRequest(client) {
           while (true) {
             if (turn.stopRequested) throw stoppedGenerationError();
@@ -7661,6 +7826,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             } catch (error) {
               if (error && error.aiStaleRequest) throw error;
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+              // 停止不是 provider 失败，别被下面“可重试错误码”的表接住再发一次。
               if (turn.stopRequested) throw error;
               var code = error && typeof error.code === 'string' && error.code ? error.code : 'UNKNOWN';
               if (AI_RETRYABLE_CODES.indexOf(code) < 0 || retryCount >= AI_RETRY_MAX_RETRIES) throw error;
@@ -7685,6 +7851,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
               resetAssistantAttempt(turn);
               setTurnRetryStatus(turn, '请求失败（' + failure.code + '），' + formatRetryDelay(delayMs) + '后重试（' + retryCount + '/' + AI_RETRY_MAX_RETRIES + '）…');
               await waitForTurnDelay(turn, delayMs);
+              // 等待可能提前被 Stop 的 abort 叫醒；醒来不等于可以重试，先再确认会话和停止状态。
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
               if (turn.stopRequested) throw stoppedGenerationError();
               appendConversationEvent(conversation, 'llm/retry-started', {
@@ -7704,6 +7871,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           return runModelRequest(client);
         }).then(function (result) {
           if (!isCurrentTurn(turn)) return;
+          // runModelRequest 已经返回，但 Promise 回调排到之前按钮可能正好被点下。
+          // stopRequested 这时已是 true，不能再把流里的半截文本当正常完成写。
           if (turn.stopRequested) throw stoppedGenerationError();
           setTurnRetryStatus(turn, '');
           var choice = result && result.choices && result.choices[0];
@@ -7779,6 +7948,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         }).catch(function (error) {
           if (error && error.aiStaleRequest) return;
           if (!isCurrentTurn(turn)) return;
+          // 取消没有固定的异常形状：可能是 fetch 的 DOMException、包装后的 ModelRequestError，
+          // 也可能在还没调 fetch 时就被拦住。只认 turn 上的意图标记；真正的失败走下面。
           if (turn.stopRequested) {
             var stoppedAt = Date.now();
             var stoppedReasoningEnd = turn.reasoningEndedAt === null ? stoppedAt : turn.reasoningEndedAt;
@@ -7791,6 +7962,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
             setTurnRetryStatus(turn, '');
             renderAssistantBody(turn);
             recordStoppedTurn(conversation, turn, stoppedAt);
+            // stop 可能发生在对话或轨迹视图；从 messages 重建一次，别只改当前 DOM 的局部。
             if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
             else renderConversation(conversation);
             showToast('已停止生成');
@@ -7832,6 +8004,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         renderSessionList();
       });
       if (sessionSearchInput) sessionSearchInput.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (event.key !== 'Escape') return;
         event.preventDefault();
         closeSearch();
@@ -7854,6 +8027,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeViewOptions();
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (event.key !== 'Escape' || !viewOptionsMenu || viewOptionsMenu.hidden) return;
         closeViewOptions();
         if (viewOptionsBtn) viewOptionsBtn.focus();
@@ -7878,6 +8052,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeWorkspaceActionsMenu(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (!workspaceActionsMenu || workspaceActionsMenu.hidden) return;
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -7925,6 +8100,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeSessionActionsMenu(false);
       });
       document.addEventListener('keydown', function (event) {
+        if (isImeComposing(event)) return;
         if (!sessionActionsMenu || sessionActionsMenu.hidden) return;
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -7952,10 +8128,6 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
         closeWorkspaceActionsMenu(false);
         closeSessionActionsMenu(false);
       }, { passive: true });
-      window.addEventListener('resize', function () {
-        closeWorkspaceActionsMenu(false);
-        closeSessionActionsMenu(false);
-      });
 
       input.addEventListener('input', function () {
         resizeInput();
@@ -7964,7 +8136,7 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
 
       input.addEventListener('keydown', function (event) {
         if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
-        if (event.isComposing || event.keyCode === 229) return;
+        if (isImeComposing(event)) return;
         event.preventDefault();
         if (event.repeat) return;
         form.requestSubmit();
@@ -8022,6 +8194,8 @@ var assistantMarkdown = window.ZBMarkdown.create({ codeBlocks: true });
           var prompt = historySystemPrompt(event);
           if (prompt) previousPrompt = prompt;
         });
+        // 只把真实有正文的 assistant 历史交给模型。空停止时合成的 syntheticStopped 只是界面占位，
+        // 不是已发生的历史；只带 reasoning 的停止前缀也没有可回的正文，都不能拿来凑一条 assistant。
         var priorRequestMessages = conversation.messages.filter(function (message) {
           return !message.error && (message.role === 'user'
             || (message.role === 'assistant' && message.syntheticStopped !== true && !!message.content.trim()));
