@@ -13,7 +13,7 @@
 ## 2. 项目边界
 
 - 纯静态前端，无构建步骤、无后端、无框架。`node serve.mjs`、`python serve.py` 或 `start.bat` 只起本地静态服务器（默认 `http://127.0.0.1:8123/`，端口冲突递增到 8130）。
-- 第三方库和字体全部放本地 `vendor/`、`fonts/`，许可证随目录保存；不要新增运行时公共 CDN、远程字体或“先 npm install 才能打开”的依赖。`package.json` 主要记录版本/启动脚本，浏览器运行不依赖安装 npm 包。
+- 第三方库和字体全部放本地 `vendor/`、`fonts/`，许可证随目录保存；AI 页参考 DeepSeek Harness（DSH）的界面设计，上游 MIT 许可证与来源说明固定保存在 `vendor/deepseek-harness/LICENSE` 和同目录 `README.md`，不能删除或只写口头致谢；不要新增运行时公共 CDN、远程字体或“先 npm install 才能打开”的依赖。`package.json` 主要记录版本/启动脚本，浏览器运行不依赖安装 npm 包。
 - 代码仓库是 `miaoxintechnology/szmtk-dev`；题库数据在同级 `miaoxintechnology-szmtk-content` 仓库。不要把题库数据搬进代码仓库。
 - `agent.html` 只放页面骨架和 SVG 图标，`ai.js` 放 AI 交互，`ai.css` 放 AI 样式；不要把大段内联脚本/样式重新塞回 HTML。题库页的 `app.js` / `index.html` 与 AI 页要分开改，除非明确是在改共享模块。
 
@@ -22,7 +22,7 @@
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
 | 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.9.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
-| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.11`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
+| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.13`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `ai.css`、`ai.js`、`js/markdown.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
 | AI 会话历史格式 | `ai.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
 
@@ -31,7 +31,7 @@
 - **AI 不用 Git tag，也不用题库内容标签。** AI 版本只存在于代码、URL 的 `av=<当前版本>` 参数和资源缓存查询串中。
 - 打开 AI 页时，缺失或旧的 `av` 会被 `<head>` 中的同步脚本用 `history.replaceState` 改回当前版本；保留其他 query 和 hash，不新增历史、不刷新。
 - 共用模块（尤其 `js/markdown.js`）同时影响两端时，按实际影响同步递增两边版本；只是改题库而完全没碰 AI 时保持 AI 版本。
-- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.11`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底）。
+- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.13`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底，`0.0.12` 为请求最大输出长度提高到393216 tokens，`0.0.13` 为 AI 页面注明 DSH 设计参考并收录上游 MIT 许可证）。
 
 ## 4. 题库内容、CDN 与域名
 
@@ -96,7 +96,7 @@ data = {
 ```
 
   `reasoning`/`text` 块只放非空内容并保持出现顺序；`usage` 只在成功事件的 data 顶层；`assistant/attempt` 用同样的 `message.content` 保留失败前已输出的部分内容，但无 usage、无 `surfaceOp`。**v6 明确省略 DSH 的原始 `stream`（逐 chunk 时序，空间大）；其他适用的 DSH 结构尽量对齐**：`finishReason` 是 `{kind:'stop'|'max-tokens'|'tool-calls'|'aborted'|'error'|…}`，`usage` 是 DSH 的 disjoint TokenUsage（`inputTokens` 只算未缓存，`cacheReadTokens/cacheWriteTokens` 另计，`totalTokens` 保留），provider 用 `deepseek-official`。成功 assistant 可在 `message.source.replayState` 保存 DSH 可选 ReplayEnvelope 的 response 级响应元数据（当前来自 `openAIChatStream` 的 `id/object/created/model/system_fingerprint/finish_reason`，有哪些才存哪些）；当前客户端没有原生按块重放数据，不写可选 `blocks`，也不从 stream 反推。停止生成时若有已显示的 reasoning/text 前缀，写 `assistant/message.interrupted:true`，保留当时已收到的 usage/replayState 和聚合 timing，但不写 finishReason；若没有任何可见块，只写空的 `assistant/attempt`。`turn/end.reason` 读取时接受 DSH 标准种类 `completed/max-tokens/error/aborted/blocked/interrupted/forked`；`aborted` 必须带 `reason` 取消原因（`user/parent/disposed/hook/legacy`），本页用户 Stop 写 `{kind:'aborted',reason:{kind:'user'}}`。`timing`、`timeKnown` 是本页扩展。
-- `request/header`：`{header:{config:{provider:'deepseek-official',model,maxTokens:32768,reasoningEffort}},reason:'initial'|'change'}`，仅首轮或模型/强度变化时写；随后 `request/context{provider:'deepseek-official',model,contextWindow}`。配置未变就沿用，不重复记流水账。
+- `request/header`：`{header:{config:{provider:'deepseek-official',model,maxTokens:393216,reasoningEffort}},reason:'initial'|'change'}`，仅首轮或模型/强度变化时写；随后 `request/context{provider:'deepseek-official',model,contextWindow}`。配置未变就沿用，不重复记流水账。
 - `model/selection{provider:'deepseek-official',model,reasoningEffort}` 是 log-only 的模型/思考强度选择记录：换模型或只改思考强度都写；不要再写旧 `model/switch`。当前模型由历史中的 header/context/selection 投影得到；只改强度时主对话不显示“切换模型”提示，轨迹显示“切换思考强度”，下一轮会同时体现在 `request/header.reason:'change'`。
 - `system/message{turn,step,message:{role:'system',content:[{type:'text',text}],source:{kind:'system-prompt',sections:[{name,state:'active',order,contentIndex}]},id}}`（每个 active section 指向对应 text block，v6 必填；可用 retired/complete/reset）；`user/message` 的 `data` 本身就是 `{role:'user',content:[{type:'text',text}],source:{kind:'user',rpcId,clientTimeZone?,form?},id}`，新消息写 `rpcId` 和可取得时的 `clientTimeZone`；不要恢复扁平的 `data.text` / `data.content:string` 写入。
 - `llm/retry`：`{retryId,turn,step,provider:'deepseek-official',mode:'normal',policyKey:'normal',retry,maxRetries,delayMs,failure}`，`failure` 是 `LlmFailure`（`message`、`code` 任意数之谜/DSH 错误码；可选 `status/providerRetryAfterMs/requestId/traceId/offloadImages`），`turn/end.reason.error` 也用同一结构；`llm/retry-started{retryId,turn,step,retry}`。它们在同一个未关闭的 step 内。

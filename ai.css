@@ -1,5 +1,6 @@
 /* 数之谜题库AI Agent 页面样式。
- * 由 agent.html 拆出；上部为直接取自 DSH 源码（MIT）的主题 token，下部为 AI 页面自定义样式。
+ * 由 agent.html 拆出；上部为直接取自 DSH 源码的主题 token（MIT，许可证与来源见 vendor/deepseek-harness/），
+ * 下部为 AI 页面自定义样式。
  * 修改样式请编辑本文件，agent.html 只保留页面结构。
  */
 

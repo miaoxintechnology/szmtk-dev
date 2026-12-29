@@ -21,6 +21,7 @@ js/
 favicon.ico                   站点图标
 favicon.svg                   备用站点图标
 vendor/
+  deepseek-harness/           DeepSeek Harness（DSH）界面设计参考与上游 MIT 许可证（不打包 DSH 源码）
   dsh-codex-effort-slider/    DSH Codex 式思考强度滑条的改编来源（MIT，许可证见目录内 LICENSE）
   highlight.js/               highlight.js 11.13.0（BSD-3-Clause），AI 页代码块语法高亮
   katex/                      KaTeX 公式引擎及字体
