@@ -1856,12 +1856,8 @@ body {
     .assistant-process { display: flex; flex-direction: column; min-width: 0; }
     .assistant-process:empty { display: none; }
     .assistant-process-detail { display: flex; flex-direction: column; min-width: 0; }
-    /* 与 DSH 的过程/推理披露行相同：展开的长过程把收起条钉在滚动区顶部，短过程留在文档流里。 */
-    .assistant-process.is-sticky-long > .turn-process { position: sticky; top: 0; z-index: 2; margin-bottom: 0; }
-    .assistant-process.is-sticky-long > .turn-process.is-sticky-active {
-      background: var(--bg);
-      box-shadow: 0 1px 0 var(--line);
-    }
+    /* “已完成”过程摘要始终留在文档流里，不吸顶；吸顶的是展开后的思维链“思考”行。 */
+    .reasoning-disclosure { display: flex; flex-direction: column; min-width: 0; }
     .turn-process {
       box-sizing: border-box;
       display: flex;
@@ -1992,6 +1988,21 @@ body {
     .reasoning-row .icon { width: 15px; height: 15px; }
     .reasoning-row .chevron { width: 13px; height: 13px; opacity: .75; transition: transform .14s ease; }
     .reasoning-row[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+    /* 与 DSH ReasoningRow 的展开头部相同：只有思维链本体比滚动视口更长时才把“思考”行钉在顶部，
+       到达 `.reasoning-disclosure` 底边即解除；短思维链仍随文档流滚动。 */
+    .reasoning-disclosure.is-sticky-long > .reasoning-row {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: flex;
+      align-self: stretch;
+      width: 100%;
+      margin-bottom: 0;
+    }
+    .reasoning-disclosure.is-sticky-long > .reasoning-row.is-sticky-active {
+      background: var(--bg);
+      box-shadow: 0 1px 0 var(--line);
+    }
     .reasoning-body {
       margin: 0 0 12px;
       padding: 10px 12px;

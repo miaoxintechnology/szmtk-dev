@@ -56,7 +56,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.18';
+      var AI_VERSION = window.ZBAIVersion || '0.0.20';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -100,7 +100,7 @@
       var AI_FONT_SIZE_DEFAULT = 100;
       var AI_FONT_SIZE_STEP = 10;
       var aiPreferences = readAiPreferences();
-      var AI_SYSTEM_PROMPT_TEMPLATE = '你是数之谜题库AI Agent，一位乐于助人的AI智能体助手。当前驱动你的模型为<模型名>。请使用与用户相同的语言回答，输出Markdown，公式输出LaTeX。你可以调用工具提升回答质量并完成一些任务。';
+      var AI_SYSTEM_PROMPT_TEMPLATE = '你是数之谜题库AI Agent，一位乐于助人、可靠的通用 AI Agent。名称中的“数之谜题库”只是产品名称，不是任务范围；不要因此把用户默认当成正在做题，也不要把所有输入都理解成需要解答的题目。你可以进行开放对话，也可以处理问答、解释、分析、写作、翻译、编程、规划、学习辅助及其他日常或专业任务。请先理解用户真正想完成的目标；只有用户明确要求解题或索要答案时，才采用解题式回答。若任务目标或关键约束不清且会影响结果，先用 ask_user_question 工具提出简明问题；否则直接推进。当前驱动你的模型为<模型名>。请使用与用户相同的语言回答，输出Markdown，公式使用LaTeX。你可以调用工具提升回答质量并完成任务。';
       var AI_SYSTEM_SECTION_NAME = 'zhibank:system-prompt';
       // 权威来源：工作区 tk-agent-tool-schema/ask_user_question.json。参数 schema 和文案逐字保留；
       // 发给 OpenAI 兼容接口时只做协议必需的 tools[].function 包装。
@@ -3032,15 +3032,15 @@
           var stuck = barRect.top <= view.top + 2 && blockRect.bottom > view.top + Math.max(1, barRect.height);
           bar.classList.toggle('is-sticky-active', stuck);
         });
-        document.querySelectorAll('.assistant-process.is-sticky-long').forEach(function (host) {
-          var summary = host.querySelector(':scope > .turn-process');
-          var scroller = closestVerticalScroller(host);
-          if (!summary || !scroller) return;
+        document.querySelectorAll('.reasoning-disclosure.is-sticky-long').forEach(function (disclosure) {
+          var row = disclosure.querySelector(':scope > .reasoning-row');
+          var scroller = closestVerticalScroller(disclosure);
+          if (!row || !scroller) return;
           var view = scroller.getBoundingClientRect();
-          var summaryRect = summary.getBoundingClientRect();
-          var hostRect = host.getBoundingClientRect();
-          var stuck = summaryRect.top <= view.top + 2 && hostRect.bottom > view.top + Math.max(1, summaryRect.height);
-          summary.classList.toggle('is-sticky-active', stuck);
+          var rowRect = row.getBoundingClientRect();
+          var disclosureRect = disclosure.getBoundingClientRect();
+          var stuck = rowRect.top <= view.top + 2 && disclosureRect.bottom > view.top + Math.max(1, rowRect.height);
+          row.classList.toggle('is-sticky-active', stuck);
         });
       }
 
@@ -3061,15 +3061,22 @@
           block.classList.toggle('is-sticky-long', isLong);
           if (!isLong && bar) bar.classList.remove('is-sticky-active');
         });
-        document.querySelectorAll('.assistant-process').forEach(function (host) {
-          var summary = host.querySelector(':scope > .turn-process');
-          var detail = host.querySelector(':scope > .assistant-process-detail');
-          var turn = host.closest('.assistant-turn');
-          var scroller = closestVerticalScroller(host);
-          var expanded = !!(turn && turn.getAttribute('data-process-expanded') === 'true' && detail && !detail.hidden);
-          var isLong = !!(expanded && summary && scroller && host.getClientRects().length && host.offsetHeight > scroller.clientHeight);
-          host.classList.toggle('is-sticky-long', isLong);
-          if (!isLong && summary) summary.classList.remove('is-sticky-active');
+        // “已完成”这个 turn-process 头不能 sticky；旧版本可能给它留过状态类，顺手清掉。
+        document.querySelectorAll('.assistant-process.is-sticky-long').forEach(function (host) {
+          host.classList.remove('is-sticky-long');
+          var oldSummary = host.querySelector(':scope > .turn-process');
+          if (oldSummary) oldSummary.classList.remove('is-sticky-active');
+        });
+        document.querySelectorAll('.reasoning-disclosure').forEach(function (disclosure) {
+          var row = disclosure.querySelector(':scope > .reasoning-row');
+          var body = disclosure.querySelector(':scope > .reasoning-body');
+          var scroller = closestVerticalScroller(disclosure);
+          var expanded = !!(row && body && !row.hidden && !body.hidden);
+          // 门槛只量这一条思维链（“思考”行 + 正文），而不是整个 assistant-process：
+          // 别的注入/工具行再长也不能让短思维链的标题吸顶。
+          var isLong = !!(expanded && scroller && disclosure.getClientRects().length && disclosure.offsetHeight > scroller.clientHeight);
+          disclosure.classList.toggle('is-sticky-long', isLong);
+          if (!isLong && row) row.classList.remove('is-sticky-active');
         });
         scheduleStickyHeaderStateUpdate();
       }
