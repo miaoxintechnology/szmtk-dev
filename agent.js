@@ -59,7 +59,7 @@
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
-      var aiClientPromise = import('./js/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
+      var aiClientPromise = import('./js/agent/ai-client.js?v=' + encodeURIComponent(AI_VERSION));
       var AI_MODELS = [
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1048576 },
         { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 1048576 }

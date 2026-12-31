@@ -16,14 +16,15 @@
 - 第三方库和字体全部放本地 `vendor/`、`fonts/`，许可证随目录保存；AI 页参考 DeepSeek Harness（DSH）的界面设计，上游 MIT 许可证与来源说明固定保存在 `vendor/deepseek-harness/LICENSE` 和同目录 `README.md`，不能删除或只写口头致谢；不要新增运行时公共 CDN、远程字体或“先 npm install 才能打开”的依赖。`package.json` 主要记录版本/启动脚本，浏览器运行不依赖安装 npm 包。
 - 代码仓库是 `miaoxintechnology/szmtk-dev`；题库数据在同级 `miaoxintechnology-szmtk-content` 仓库。不要把题库数据搬进代码仓库。
 - `agent.html` 只放页面骨架、图标和脚本加载；`agent.js` 是装配入口（启动、状态与事件编排），`agent.css` 放 AI 样式。不要把大段内联脚本/样式塞回 HTML，也不要把已拆出的独立职责重新堆回入口。题库页的 `app.js` / `index.html` 与 AI 页要分开改，除非明确是在改共享模块。
-- AI 脚本模块（0.0.22）：`agent.html` 在 `agent.js` 前依次加载 `js/ai-*.js`。`ai-background.js` 是独立数学背景动画；`ai-history-core.js` 是 v1–v6 归一化/迁移/校验/请求投影工厂；`ai-trajectory.js` 持有轨迹状态并负责数据投影、时间线、表格、五页签检查器；`ai-question-ui.js` 负责 `ask_user_question` 校验、题卡、过程行和问答气泡；`ai-speech.js` 负责 TTS/PCM/WAV/缓存；`ai-effort-slider.js` 负责思考强度滑条；`ai-session-export.js` 负责 Markdown/JSONL/ZIP 纯数据生成。模块通过 `window.ZBAI*.create(env)` 显式注入 DOM、历史函数、偏好/状态回调，禁止偷依赖外层闭包变量；新增文件要在 `agent.html` 用当前 AI `?v=` 加载并同步 README/维护说明。
+- AI 脚本模块（0.0.22）：`agent.html` 在 `agent.js` 前依次加载 `js/agent/ai-*.js`。`ai-background.js` 是独立数学背景动画；`ai-history-core.js` 是 v1–v6 归一化/迁移/校验/请求投影工厂；`ai-trajectory.js` 持有轨迹状态并负责数据投影、时间线、表格、五页签检查器；`ai-question-ui.js` 负责 `ask_user_question` 校验、题卡、过程行和问答气泡；`ai-speech.js` 负责 TTS/PCM/WAV/缓存；`ai-effort-slider.js` 负责思考强度滑条；`ai-session-export.js` 负责 Markdown/JSONL/ZIP 纯数据生成。模块通过 `window.ZBAI*.create(env)` 显式注入 DOM、历史函数、偏好/状态回调，禁止偷依赖外层闭包变量；新增文件要在 `agent.html` 用当前 AI `?v=` 加载并同步 README/维护说明。
+- 题库脚本模块（0.10.0）：`index.html` 在 `app.js` 前加载 `js/app/content.js`、`js/markdown.js`、`js/app/url-state.js`、`js/app/image-viewer.js`、`js/app/bank-notes.js`、`js/app/bank-background.js`。题库专用模块统一在 `js/app/`，AI 专用模块统一在 `js/agent/`，两端共用的 `js/markdown.js` 留在 `js/` 根。`app.js` 只做入口/状态编排；题库的笔记/进度 IndexedDB+localStorage 存储和管理背景动画已分别拆入 `js/app/bank-notes.js`、`js/app/bank-background.js`。题库版本递增时同步更新 `index.html` 内联 `VER`、全部题库资源 `?v=`、`app.js` 的 `VER` 与 `package.json.version`（AI `aiVersion` 不动）。
 
 ## 3. 两套版本，各管各的
 
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
-| 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.9.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
-| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.22`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `agent.css`、`agent.js`、`js/markdown.js` 及 `agent.html` 加载的全部 `js/ai-*.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
+| 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.10.0` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
+| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.22`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `agent.css`、`agent.js`、`js/markdown.js` 及 `agent.html` 加载的全部 `js/agent/ai-*.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
 | AI 会话历史格式 | `agent.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
 
@@ -32,20 +33,20 @@
 - **AI 不用 Git tag，也不用题库内容标签。** AI 版本只存在于代码、URL 的 `av=<当前版本>` 参数和资源缓存查询串中。
 - 打开 AI 页时，缺失或旧的 `av` 会被 `<head>` 中的同步脚本用 `history.replaceState` 改回当前版本；保留其他 query 和 hash，不新增历史、不刷新。
 - 共用模块（尤其 `js/markdown.js`）同时影响两端时，按实际影响同步递增两边版本；只是改题库而完全没碰 AI 时保持 AI 版本。
-- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.22`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底，`0.0.12` 为请求最大输出长度提高到393216 tokens，`0.0.13` 为 AI 页面注明 DSH 设计参考并收录上游 MIT 许可证，`0.0.14` 为 AI 页样式与脚本改用 `agent.css`/`agent.js` 命名，`js/ai-client.js` 仍沿用原名，`0.0.15` 完善主界面分层、条件 sticky、移动端轨迹详情、全内容懒加载和请求超时处理，`0.0.16` 按当前模型拼接系统提示词，`0.0.17` 将模型切换改为 DSH 风格上下文注入并统一过程披露，`0.0.18` 实现首个工具 `ask_user_question`、DSH 形状工具记录和提问卡片，`0.0.19` 把条件 sticky 从“已完成”摘要改为长思维链的“思考”标题行，`0.0.20` 将系统提示词明确为保留原名称的通用 AI Agent 定位，`0.0.21` 修复移动端轨迹详情遮罩拦截卡片操作，`0.0.22` 对齐 DSH 0.4.0-alpha.1 提问 UI 并把脚本拆成 js/ai-* 模块）。
+- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.22`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底，`0.0.12` 为请求最大输出长度提高到393216 tokens，`0.0.13` 为 AI 页面注明 DSH 设计参考并收录上游 MIT 许可证，`0.0.14` 为 AI 页样式与脚本改用 `agent.css`/`agent.js` 命名，`js/agent/ai-client.js` 仍沿用原名，`0.0.15` 完善主界面分层、条件 sticky、移动端轨迹详情、全内容懒加载和请求超时处理，`0.0.16` 按当前模型拼接系统提示词，`0.0.17` 将模型切换改为 DSH 风格上下文注入并统一过程披露，`0.0.18` 实现首个工具 `ask_user_question`、DSH 形状工具记录和提问卡片，`0.0.19` 把条件 sticky 从“已完成”摘要改为长思维链的“思考”标题行，`0.0.20` 将系统提示词明确为保留原名称的通用 AI Agent 定位，`0.0.21` 修复移动端轨迹详情遮罩拦截卡片操作，`0.0.22` 对齐 DSH 0.4.0-alpha.1 提问 UI 并把脚本拆成 js/agent/ai-* 模块）。
 
 ## 4. 题库内容、CDN 与域名
 
-- 内容加载入口 `js/content.js`，`CONTENT_REPO = miaoxintechnology/miaoxintechnology-szmtk-content`。清单 `data/library.json` 的 `@latest` 只用于解析最新 SemVer；确定版本后后续请求固定到精确版本，切勿混用不同版本缓存。
+- 内容加载入口 `js/app/content.js`，`CONTENT_REPO = miaoxintechnology/miaoxintechnology-szmtk-content`。清单 `data/library.json` 的 `@latest` 只用于解析最新 SemVer；确定版本后后续请求固定到精确版本，切勿混用不同版本缓存。
 - `CONTENT_BASES` 顺序是严格的：`fastly.jsdelivr.net` → `quantil.jsdelivr.net` → `gcore.jsdelivr.net` → `testingcf.jsdelivr.net` → `cdn.jsdmirror.com` → `cdn.jsdelivr.net` → `raw.githubusercontent.com`。**GitHub Raw 永远最后**，且它不是 jsDelivr：路径是 `<repo>/<ref>/...`，没有 `@latest`、也不返回 `x-jsd-version`。`pinnedBases()` 在已知 SemVer 时用该 tag，否则用 `main`；`baseIndex()` 必须能把不同的 Raw ref 归回同一个索引。
 - 用户最新明确要求：`cdn.jsdelivr.net` 要排在前五个 CDN 之后、GitHub Raw 之前，作为第六个 CDN／倒数第二个回退源；不要把它挪到前面或删除。前五个源保留原实测顺序；调整 CDN 顺序/地址要同步 `CONTENT_BASES`、`pinnedBases`、图片 `fallbackUrls`、版本、域名单和维护说明。
-- 前端生产来源是 `https://szm.miaoxintechnology.com`；AI 鉴权/代理只走 `auth.dpsk.miaoxintechnology.com/token` 和 `api.dpsk.miaoxintechnology.com`，由 `js/ai-client.js` 统一封装。代理只接受已登记的页面 Origin（当前还有两个 `.pages.dev` 白名单来源）。
+- 前端生产来源是 `https://szm.miaoxintechnology.com`；AI 鉴权/代理只走 `auth.dpsk.miaoxintechnology.com/token` 和 `api.dpsk.miaoxintechnology.com`，由 `js/agent/ai-client.js` 统一封装。代理只接受已登记的页面 Origin（当前还有两个 `.pages.dev` 白名单来源）。
 - 上游是 `api.deepseek.com`，只由代理 Worker 访问；**永远不要把 API Key 写进前端、仓库、日志或提交里**。域名总表在工作区 `../涉及域名.txt`，新增/删除外部依赖时同步它和维护说明。
 - 本地 `tools/build_search_indexes.py` 生成内容索引；内容改动/发布流程见维护说明第 5 节。没有用户要求不要改题库数据或替用户打 tag。
 
 ## 5. AI 功能边界
 
-- AI 页只调用 `js/ai-client.js` 导出的接口。流式聊天是 `openAIChatStream` → 代理 `/openai/v1/chat/completions`；不要把 `fetch` 地址/鉴权逻辑散落到 `agent.js`，也不要绕过代理直连上游。
+- AI 页只调用 `js/agent/ai-client.js` 导出的接口。流式聊天是 `openAIChatStream` → 代理 `/openai/v1/chat/completions`；不要把 `fetch` 地址/鉴权逻辑散落到 `agent.js`，也不要绕过代理直连上游。
 - 代理请求失败、重试、退避和 `Retry-After` 已经实现；normal 模式最多首次 + 5 次重试。重试只属于同一个 step，切会话/新请求会让旧 `turn.generation` 失效，旧回调不得再写历史。
 - 生成中可点 `#stopBtn`（`aria-label`/`title`“停止生成”）取消：它中止当前 `AbortController`，也唤醒正在等待的重试计时；若已有可见 reasoning/text 前缀，冻结为 `assistant/message{...,interrupted:true}`，否则写空的 `assistant/attempt`，然后 `step/end` 与 `turn/end{reason:{kind:'aborted',reason:{kind:'user'}}}`。停止不是错误、不重试、不弹 `.turn-error`；停止后再次发送必须正常，且下一轮模型历史只带已停止回答的可见正文，不带其 reasoning。`openAIChatStream` 的 `handlers.signal` 必须传给 `proxyRequest`。
 - 朗读使用 DeepSeek TTS（`deepseekTTS` → 代理 `/tools/tts` → 上游 `https://api.deepseek.com/v1/tools/tts`），不是浏览器 `speechSynthesis`。参数：`voice_id:'stella'`、`format:'pcm'`、`filter_markdown:false`；输入是已渲染回答提取的纯文本；24 kHz/16-bit/单声道 PCM 封装 WAV。超过 10,000 计费字符要分段、按 4 条/32 MB LRU 缓存；取消用 `AbortSignal`。不要恢复 Web Speech 或把工具按钮文案读出来。
@@ -140,7 +141,7 @@ data = {
 
 - 原生 JavaScript，维持各文件现有风格（多数为 IIFE + `var` + 显式 DOM 操作）；不要临时引入框架/打包器。新第三方代码必须本地化、附 LICENSE，并记录到 `package.json` 和维护说明；能用现有本地库就不要新依赖。
 - 编辑前读文件。优先小范围补丁，不要整文件重排。Windows 下工具输出可能受默认代码页影响，中文读写/输出用 UTF-8（Node/Python 默认更稳，PowerShell 注意编码）。
-- 最低验证：`node --check agent.js`、`node --check js/ai-client.js`、`node --check js/content.js`、`node --check js/markdown.js`（按改动选择），`git diff --check`，以及改过的文本文件无尾随空格。JSON/ZIP 用 `JSON.parse`、Python `zipfile` 或等价方式验证完整性（CRC、解压后大小、JSON↔JSONL events 一致）。
+- 最低验证：`node --check agent.js`、`node --check js/agent/ai-client.js`、`node --check js/app/content.js`、`node --check js/markdown.js`（按改动选择），`git diff --check`，以及改过的文本文件无尾随空格。JSON/ZIP 用 `JSON.parse`、Python `zipfile` 或等价方式验证完整性（CRC、解压后大小、JSON↔JSONL events 一致）。
 - 现有仓库没有常驻测试框架。复杂改动做临时真实浏览器回归（headless Edge/Chromium + CDP 或等价），优先用 Node/Python 起本地静态服务。**用户明确允许以后测试直接发真实请求**：AI 相关回归可以走真实代理、真实模型流式响应和真实 TTS，不再强制 mock fetch/SSE 或预置假 Token；真实请求用于验证端到端行为，不要用 mock 结果冒充真实请求结论，并记录所用模型和实际结果。不要将 API Key、代理 Token 或私密会话写进测试日志、截图或提交。为了稳定复现超时、断流、空响应、重试等待、取消、心跳或异常结束等分支，仍可临时 mock `fetch`/SSE/TTS 或使用可控计时器；也可用真实请求覆盖对应的正常路径。
 - AI 回归必须覆盖：新请求写入事件 schema；旧 v1/v2/v3/v4 localStorage 与旧 IndexedDB 迁移；刷新后幂等；真实 UI 的思考和输出；重试/最终失败；模型切换上下文注入（首轮/仅改强度/A-B-A 不写 notice，真实换路由的下一步请求在真人输入后写带 source.form='notice' 的 user/message，同模型后续重放一次不重复、旧 notice 保留；重载后 summary/正文仍在；过程行与轨迹只显示实际 notice，不出现自创切换横幅）；停止生成（有前缀→interrupted assistant/message、零内容→空 assistant/attempt、重试等待中停止→不发下一次请求、刷新与继续发送）；ask_user_question 工具（提供的 schema 精确透传；流式多段 tool_calls 拼接；推荐项预选/去后缀、单选自动前进、多选+自定义、跳过、分页与取消；`assistant/message` 的 `tool-call` 块、`tool/call`、`tool/result` 的 callId 配对与 sourceEventSeqs；同轮 step 2 的 assistant/tool/user 请求历史；取消/非法参数错误结果；重载后 JSON 中 summary/工具结果与气泡恢复）；轨迹详情“原始”保留未渲染 Markdown、“JSON”树根/内部对象与数组可独立折叠展开且不丢数据；390×844 移动端轨迹用真实坐标点按覆盖列表行/时间线/搜索/轮次收起展开/实际时间切换、详情卡片与遮罩的真实命中关系、五页签切换、内容滚动、JSON 分支展开、关闭按钮/点外部关闭，并确认桌面 inline sticky 布局不变；Markdown/复制导出；导出归档真实可解压且根目录 `tips.txt` 文案/编码精确。注意：
   - `waitFor` 等待页面/恢复完成不能只看 DOM 标签已存在（脚本还没跑完）；用历史渲染或 `.session-empty` 等状态。
