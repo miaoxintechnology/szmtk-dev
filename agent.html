@@ -7,7 +7,7 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script>
   (function () {
-    var version = '0.0.13';
+    var version = '0.0.18';
     window.ZBAIVersion = version;
     try {
       var u = new URL(location.href);
@@ -19,7 +19,7 @@
   })();
   </script>
   <!-- AI 页面样式（含从 DSH 源码提取的主题 token；DSH 许可证见 vendor/deepseek-harness/LICENSE） -->
-  <link rel="stylesheet" href="ai.css?v=0.0.13">
+  <link rel="stylesheet" href="agent.css?v=0.0.18">
   <!-- AI 回复与题库共用同一份 Markdown + KaTeX 渲染器（js/markdown.js） -->
   <link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.19.1">
   <script src="vendor/lz-string/lz-string.min.js?v=1.5.0"></script>
@@ -34,7 +34,7 @@
   <script src="vendor/markdown-it-plugins/markdown-it-sup.min.js?v=1.0.0"></script>
   <script src="vendor/markdown-it-plugins/markdown-it-task-lists.min.js?v=2.1.1"></script>
   <script src="vendor/katex/katex.min.js?v=0.19.1"></script>
-  <script src="js/markdown.js?v=0.0.13"></script>
+  <script src="js/markdown.js?v=0.0.18"></script>
 </head>
 <body>
 <div id="math-bg" aria-hidden="true">
@@ -80,6 +80,7 @@
       <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></symbol>
       <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
       <symbol id="i-document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></symbol>
+      <symbol id="i-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.3 9.3a2.9 2.9 0 1 1 3.8 2.7c-.8.3-1.1.8-1.1 1.7"/><circle cx="12" cy="17.2" r=".8" fill="currentColor" stroke="none"/></symbol>
       <!-- 上下文注入：DSH IconContextInjectionOutlineRegular 的原始 16px 路径。 -->
       <symbol id="i-context" viewBox="0 0 16 16"><path d="M5 2.5H3.5C3.23478 2.5 2.98043 2.60536 2.79289 2.79289C2.60536 2.98043 2.5 3.23478 2.5 3.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V3.5C13.5 3.23478 13.3946 2.98043 13.2071 2.79289C13.0196 2.60536 12.7652 2.5 12.5 2.5H11"/><path d="M8 0.5V7.5"/><path d="M5.5 5L8 7.5L10.5 5"/><path d="M5.5 11H10.5"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
@@ -236,6 +237,8 @@
             </button>
           </div>
 
+          <section class="question-card-host" id="questionCardHost" aria-label="向用户提问" hidden></section>
+
           <form class="composer-card" id="composerForm" autocomplete="off">
             <textarea class="composer-input" id="composerInput" rows="2" placeholder="发消息开始对话" aria-label="给 DeepSeek 发消息"></textarea>
             <div class="composer-toolbar">
@@ -309,6 +312,6 @@
 
   <div class="toast" id="toast" role="status" hidden></div>
 
-  <script src="ai.js?v=0.0.13"></script>
+  <script src="agent.js?v=0.0.18"></script>
 </body>
 </html>

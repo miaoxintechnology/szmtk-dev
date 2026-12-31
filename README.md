@@ -9,8 +9,8 @@ index.html                    页面骨架
 style.css                     样式
 app.js                        交互逻辑
 agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v6 session log，可导出 ZIP）
-ai.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
-ai.js                         AI 页面脚本（模型选择、思考滑条、对话、轨迹、偏好、背景动画）
+agent.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
+agent.js                         AI 页面脚本（模型选择、思考滑条、对话、轨迹、偏好、背景动画）
 image-viewer.css              新版图片查看器样式
 js/
   ai-client.js                AI 代理客户端（ES Module，固定走 OpenAI 兼容格式）

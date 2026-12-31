@@ -13,6 +13,11 @@ const PROXY_BASE = 'https://api.dpsk.miaoxintechnology.com';
 const STORAGE_KEY = 'ai_proxy_token';
 const REFRESH_AHEAD_MS = 60_000; // 距过期不足 60 秒时主动刷新
 const DEFAULT_TOKEN_TTL_SECONDS = 1800;
+const TOKEN_TIMEOUT_MS = 30_000;
+const RESPONSE_TIMEOUT_MS = 120_000;
+const STREAM_IDLE_TIMEOUT_MS = 120_000;
+// finish_reason 已到但 [DONE]/usage 尾包尚未来时，只再等一小段；不能把最终 chunk 当断流报错。
+const STREAM_FINISH_GRACE_MS = 1_500;
 
 let refreshInFlight = null;
 
@@ -139,7 +144,20 @@ function storeToken(token, expiresAt) {
 }
 
 async function issueToken() {
-  const res = await fetch(ISSUER_URL, { method: 'POST' });
+  // 签发接口是共享的：这里只给这一次签发设置等待上限，超时后清掉 refreshInFlight，
+  // 下一次重试会重新签发，不会沿用已经卡死的请求。
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, TOKEN_TIMEOUT_MS) : null;
+  let res;
+  try {
+    res = await fetch(ISSUER_URL, { method: 'POST', ...(controller ? { signal: controller.signal } : {}) });
+  } catch (error) {
+    if (timedOut) throw modelRequestError('Token 签发超时，请稍后重试。', 'TIMEOUT');
+    throw error;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
   if (!res.ok) throw new Error(`Token 签发失败: HTTP ${res.status}`);
 
   let data;
@@ -239,7 +257,25 @@ async function proxyRequest(path, { method = 'POST', body = null, extraHeaders =
   const canHaveBody = method !== 'GET' && method !== 'HEAD';
   const rawBody = isRawRequestBody(body);
   const init = { method, headers };
-  if (signal) init.signal = signal;
+  // 响应头最多等两分钟；超时只中止本次请求并归为可重试的 TIMEOUT。
+  // controller 要一直连到外部 signal：拿到响应头之后用户点停止仍能中断正在读取的 body。
+  let requestController = null;
+  let headerTimedOut = false;
+  let headerTimer = null;
+  if (typeof AbortController === 'function') {
+    requestController = new AbortController();
+    if (signal) {
+      if (signal.aborted) requestController.abort();
+      else signal.addEventListener('abort', () => requestController.abort(), { once: true });
+    }
+    headerTimer = setTimeout(function () {
+      headerTimedOut = true;
+      requestController.abort();
+    }, RESPONSE_TIMEOUT_MS);
+    init.signal = requestController.signal;
+  } else if (signal) {
+    init.signal = signal;
+  }
   if (canHaveBody && body !== null) {
     init.body = rawBody || typeof body === 'string' ? body : JSON.stringify(body);
   }
@@ -252,10 +288,13 @@ async function proxyRequest(path, { method = 'POST', body = null, extraHeaders =
   try {
     res = await fetch(`${PROXY_BASE}${path}`, init);
   } catch (fetchError) {
+    if (headerTimedOut) throw modelRequestError('模型请求等待响应超时，请稍后重试。', 'TIMEOUT');
     const aborted = fetchError && fetchError.name === 'AbortError';
     const timedOut = fetchError && fetchError.name === 'TimeoutError';
     throw modelRequestError(fetchError && fetchError.message ? fetchError.message : '模型请求网络连接失败',
       aborted ? 'ABORTED' : timedOut ? 'TIMEOUT' : 'TRANSPORT');
+  } finally {
+    if (headerTimer !== null) clearTimeout(headerTimer);
   }
 
   if (!res.ok) {
@@ -279,7 +318,7 @@ async function parseError(res) {
 
 // ==================== SSE 流式解析 ====================
 
-async function parseSSE(body, onChunk) {
+async function parseSSE(body, onChunk, options = {}) {
   if (!body || typeof body.getReader !== 'function') {
     throw new Error('流式响应缺少可读 body');
   }
@@ -288,6 +327,25 @@ async function parseSSE(body, onChunk) {
   const decoder = new TextDecoder();
   let buffer = '';
   let completed = false;
+  const idleTimeoutMs = Number(options.idleTimeoutMs) > 0 ? Number(options.idleTimeoutMs) : 0;
+  const finishGraceMs = Number(options.finishGraceMs) > 0 ? Number(options.finishGraceMs) : 0;
+  let terminalDeadline = 0;
+
+  async function readWithTimeout(timeoutMs) {
+    let timer = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise(function (_, reject) {
+          timer = setTimeout(function () {
+            reject(modelRequestError('模型在 ' + Math.max(1, Math.round(timeoutMs / 1000)) + ' 秒内没有返回新数据，已超时。', 'TIMEOUT'));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
 
   async function handleLine(rawLine) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -310,10 +368,34 @@ async function parseSSE(body, onChunk) {
 
   try {
     while (true) {
+      const terminal = typeof options.isTerminal === 'function' && options.isTerminal() === true;
+      if (terminal && !terminalDeadline) terminalDeadline = Date.now() + finishGraceMs;
+      // 这是“收到 finish_reason 后总共再等多久”的绝对期限，不是每次 read 重置的 idle：
+      // 即使代理仍不断发心跳/注释行但不发 [DONE]，满宽限期也必须收尾，不能被心跳续命。
+      const readTimeoutMs = terminal ? Math.max(0, terminalDeadline - Date.now()) : idleTimeoutMs;
+      if (terminal && readTimeoutMs === 0) {
+        try {
+          await reader.cancel();
+        } catch {
+          // 流已经关闭时 cancel 会拒绝，不影响已经把正文收完的结果。
+        }
+        completed = true;
+        break;
+      }
       let read;
       try {
-        read = await reader.read();
+        read = readTimeoutMs > 0 ? await readWithTimeout(readTimeoutMs) : await reader.read();
       } catch (readError) {
+        // 已收到 finish_reason，只差可选的 usage/[DONE] 尾包；宽限期到就按正常结束收尾。
+        if (terminal && readError && readError.code === 'TIMEOUT') {
+          try {
+            await reader.cancel();
+          } catch {
+            // 流已经关闭时 cancel 会拒绝，不影响已经把正文收完的结果。
+          }
+          completed = true;
+          break;
+        }
         // DOMException 的 code 是数字（AbortError 一般是 20）。早先写成 `readError.code` 会把
         // 用户点停止抛出的浏览器异常原样漏出去；只认字符串业务码或我们挂的 stale 标记，
         // 剩下的 AbortError/TimeoutError 统一压成下面两个模型错误码。
@@ -462,6 +544,10 @@ export async function openAIChatStream(messages, options = {}, handlers = {}) {
         handlers.onToolCallDelta?.(part, chunk);
       }
     }
+  }, {
+    idleTimeoutMs: handlers.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
+    finishGraceMs: handlers.finishGraceMs ?? STREAM_FINISH_GRACE_MS,
+    isTerminal: function () { return finishReason !== null; },
   });
 
   for (const toolCall of toolCalls.values()) {
@@ -720,6 +806,10 @@ export async function anthropicMessageStream(messages, opts = {}, handlers = {})
       sawMessageStop = true;
       return;
     }
+  }, {
+    idleTimeoutMs: handlers.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
+    finishGraceMs: handlers.finishGraceMs ?? STREAM_FINISH_GRACE_MS,
+    isTerminal: function () { return sawMessageStop; },
   });
 
   const orderedIndexes = [...blocks.keys()].sort((a, b) => a - b);

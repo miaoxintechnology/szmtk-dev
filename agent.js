@@ -21,6 +21,9 @@
       var conversationScroll = document.querySelector('.conversation-scroll');
       var conversationShell = document.querySelector('.conversation-shell');
       var composerHost = document.querySelector('.composer-host');
+      var composerCard = document.getElementById('composerForm');
+      var questionCardHost = document.getElementById('questionCardHost');
+      var activeQuestionState = null;
       var conversationWidthHandles = Array.prototype.slice.call(document.querySelectorAll('[data-width-handle]'));
       var appShell = document.querySelector('.app');
       var sidebarElement = document.querySelector('.sidebar');
@@ -53,7 +56,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.13';
+      var AI_VERSION = window.ZBAIVersion || '0.0.18';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -97,7 +100,66 @@
       var AI_FONT_SIZE_DEFAULT = 100;
       var AI_FONT_SIZE_STEP = 10;
       var aiPreferences = readAiPreferences();
-      var AI_SYSTEM_PROMPT = '你是一个乐于助人的助手';
+      var AI_SYSTEM_PROMPT_TEMPLATE = '你是数之谜题库AI Agent，一位乐于助人的AI智能体助手。当前驱动你的模型为<模型名>。请使用与用户相同的语言回答，输出Markdown，公式输出LaTeX。你可以调用工具提升回答质量并完成一些任务。';
+      var AI_SYSTEM_SECTION_NAME = 'zhibank:system-prompt';
+      // 权威来源：工作区 tk-agent-tool-schema/ask_user_question.json。参数 schema 和文案逐字保留；
+      // 发给 OpenAI 兼容接口时只做协议必需的 tools[].function 包装。
+      var ASK_USER_QUESTION_SCHEMA = {
+        "type": "function",
+        "name": "ask_user_question",
+        "strict": false,
+        "description": "继续操作前，如果需要确认、选择或缺失的信息，请向用户提出简明问题。如果回答项的 `selected` 为空且没有 `custom`，表示用户跳过了该问题：不带该回答继续执行，不要再次提问，也不要将跳过视为许可。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "questions": {
+              "type": "array",
+              "description": "继续操作前向用户提出的问题。",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "id": { "type": "string", "description": "该问题的稳定 id；会在回答中原样回传。" },
+                  "question": { "type": "string", "description": "向用户提出的具体问题。" },
+                  "header": { "type": "string", "description": "可选的简短标题，例如“确认”或“选择模式”。" },
+                  "options": {
+                    "type": "array",
+                    "description": "可选，向用户展示的选项。如果你推荐某一项，请把它放在第一位，并在该标签后追加“(Recommended)”。",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "label": { "type": "string", "description": "面向用户的简短选项标签。" },
+                        "description": { "type": "string", "description": "用一句话解释该选项的取舍或影响。" }
+                      },
+                      "required": ["label"]
+                    }
+                  },
+                  "multi_select": { "type": "boolean", "description": "用户是否可以选择多个选项。默认 false。" }
+                },
+                "required": ["id", "question"]
+              }
+            }
+          },
+          "required": ["questions"]
+        }
+      };
+      function buildOpenAIToolDeclarations() {
+        return [{
+          type: 'function',
+          function: {
+            name: ASK_USER_QUESTION_SCHEMA.name,
+            description: ASK_USER_QUESTION_SCHEMA.description,
+            parameters: ASK_USER_QUESTION_SCHEMA.parameters,
+            strict: ASK_USER_QUESTION_SCHEMA.strict
+          }
+        }];
+      }
+      function buildAiSystemPrompt(modelId) {
+        var model = getAiModel(modelId) || getAiModel(DEFAULT_AI_MODEL);
+        var modelName = model && model.name ? model.name : String(modelId || DEFAULT_AI_MODEL);
+        return AI_SYSTEM_PROMPT_TEMPLATE.replace('<模型名>', modelName);
+      }
       var STALE_REQUEST = { aiStaleRequest: true };
       var DEFAULT_WORKSPACE_ID = 'default';
       var UNCATEGORIZED_WORKSPACE_ID = 'uncategorized';
@@ -115,7 +177,9 @@
       var AI_PROVIDER = 'deepseek-official';
       // 请求体里的 max_tokens：单次回答允许生成的输出上限，不是模型上下文窗口；服务端仍可按模型能力限制。
       var AI_MAX_TOKENS = 393216;
-      var AI_HISTORY_SURFACE_TYPES = ['user/message', 'system/message', 'assistant/message'];
+      // 防止模型在出错时反复调用工具；正常交互远低于此上限。
+      var AI_MAX_TOOL_STEPS = 24;
+      var AI_HISTORY_SURFACE_TYPES = ['user/message', 'system/message', 'assistant/message', 'tool/result'];
       var LEGACY_COMPRESSED_PREFIX = 'ZB3:';
       var chat = { busy: false, generation: 0, activeId: null, turn: null };
       var conversations = [];
@@ -147,6 +211,15 @@
       var trajectorySelectedRowId = null;
       var trajectoryInspectorTab = 'overview';
       var trajectoryJsonTreeUid = 0;
+      var TRAJECTORY_JSON_CHILD_BATCH = 40;
+      var AI_MESSAGE_RENDER_BATCH = 20;
+      var AI_TRAJECTORY_TURN_BATCH = 20;
+      var threadRenderedConversationId = null;
+      var threadRenderedStart = 0;
+      var threadLoadObserver = null;
+      var lazyContentObserver = null;
+      var trajectoryRenderCount = 0;
+      var trajectoryLoadObserver = null;
       var assistantProcessUid = 0;
       var openPopoverKind = null;
       var popoverAnchorFrame = 0;
@@ -249,7 +322,6 @@
           ? '发消息开始对话'
           : '继续发消息…';
         updateBackToBottomButton();
-        requestAnimationFrame(syncComposerHeightReservation);
       }
 
       function blockWhileBusy() {
@@ -843,7 +915,8 @@
           model: modelId,
           max_tokens: AI_MAX_TOKENS,
           thinking: { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' },
-          stream_options: { include_usage: true }
+          stream_options: { include_usage: true },
+          tools: buildOpenAIToolDeclarations()
         };
         if (reasoningEffort !== 'off') options.reasoning_effort = reasoningEffort;
         return options;
@@ -1158,9 +1231,164 @@
         return typeof data.content === 'string' ? data.content : '';
       }
 
+      function historySystemSectionSummary(data) {
+        var sections = data && data.message && data.message.source && data.message.source.sections;
+        if (!Array.isArray(sections)) return '';
+        var names = [];
+        for (var i = 0; i < sections.length; i++) {
+          var section = sections[i];
+          if (section && section.state === 'active' && typeof section.name === 'string' && section.name) names.push(section.name);
+        }
+        return names.join(', ');
+      }
+
+      // DSH logs model switches as later user/message context, not as a custom
+      // transcript or event type. Only a step whose route differs from the last
+      // request header gets this notice; effort-only changes never do.
+      function modelSwitchRouteLabel(selection, other) {
+        return selection.provider === other.provider ? selection.model : selection.provider + '/' + selection.model;
+      }
+
+      function buildModelSwitchNotice(previousHeader, nextSelection) {
+        if (!previousHeader || !previousHeader.model) return null;
+        var previous = { provider: previousHeader.provider, model: previousHeader.model };
+        var next = { provider: nextSelection.provider, model: nextSelection.model };
+        if (previous.provider === next.provider && previous.model === next.model) return null;
+        var from = modelSwitchRouteLabel(previous, next);
+        var to = modelSwitchRouteLabel(next, previous);
+        var summary = from + ' → ' + to;
+        return {
+          text: '[model changed: assistant turns above this point were generated by ' + from +
+            '; the session continues with ' + to + ']',
+          summary: summary,
+          source: { kind: 'model-selection', form: 'notice', summary: summary }
+        };
+      }
+
+      function historyContextInjection(data) {
+        if (!data || !isHistoryObject(data.source) || typeof data.source.kind !== 'string'
+          || !data.source.kind || data.source.kind === 'user') return null;
+        var context = { sourceKind: data.source.kind, content: historyUserText(data) };
+        if (typeof data.source.form === 'string' && data.source.form) context.form = data.source.form;
+        if (typeof data.source.summary === 'string' && data.source.summary) context.summary = data.source.summary;
+        return context;
+      }
+
+      function parseRecommendedLabel(label) {
+        var suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
+        return suffix.test(label)
+          ? { label: label.replace(suffix, ''), recommended: true }
+          : { label: label, recommended: false };
+      }
+
+      function submittedQuestionOptionLabel(question, label) {
+        var stripped = parseRecommendedLabel(label).label;
+        return (question.options || []).some(function (option) { return option.label === stripped; }) ? label : stripped;
+      }
+
+      function validateAskUserQuestionArguments(rawArguments) {
+        var value;
+        try {
+          value = typeof rawArguments === 'string' ? JSON.parse(rawArguments) : rawArguments;
+        } catch (error) {
+          return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: expected a JSON object' } };
+        }
+        if (!isHistoryObject(value) || !Array.isArray(value.questions)) {
+          return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: questions must be an array' } };
+        }
+        if (!value.questions.length) {
+          return { ok: false, error: { name: 'UserQuestionError', code: 'EMPTY_QUESTIONS', message: 'ask_user_question requires at least one question' } };
+        }
+        var questions = [];
+        var ids = new Set();
+        for (var i = 0; i < value.questions.length; i++) {
+          var q = value.questions[i];
+          if (!isHistoryObject(q) || typeof q.id !== 'string' || typeof q.question !== 'string') {
+            return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: each question requires string id and question' } };
+          }
+          if (ids.has(q.id)) {
+            return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: question id ' + JSON.stringify(q.id) + ' must be unique within this call' } };
+          }
+          ids.add(q.id);
+          var question = { id: q.id, question: q.question, multiSelect: q.multi_select === true };
+          if (typeof q.header === 'string') question.header = q.header;
+          if (q.options !== undefined) {
+            if (!Array.isArray(q.options)) {
+              return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: question ' + JSON.stringify(q.id) + ' options must be an array' } };
+            }
+            var options = [];
+            for (var j = 0; j < q.options.length; j++) {
+              var option = q.options[j];
+              if (!isHistoryObject(option) || typeof option.label !== 'string'
+                || (option.description !== undefined && typeof option.description !== 'string')) {
+                return { ok: false, error: { name: 'ToolArgsError', code: 'INVALID_ARGS', message: 'Invalid arguments: each option requires a string label and optional string description' } };
+              }
+              var cleanOption = { label: option.label };
+              if (typeof option.description === 'string') cleanOption.description = option.description;
+              options.push(cleanOption);
+            }
+            question.options = options;
+          }
+          questions.push(question);
+        }
+        return { ok: true, questions: questions };
+      }
+
+      function askQuestionsFromArguments(rawArguments) {
+        var parsed = validateAskUserQuestionArguments(rawArguments);
+        return parsed.ok ? parsed.questions : null;
+      }
+
+      function askAnswersFromResultText(text) {
+        var parsed;
+        try { parsed = JSON.parse(text); } catch (error) { return null; }
+        if (!isHistoryObject(parsed) || !Array.isArray(parsed.answers)) return null;
+        var answers = [];
+        for (var i = 0; i < parsed.answers.length; i++) {
+          var answer = parsed.answers[i];
+          if (!isHistoryObject(answer) || typeof answer.id !== 'string' || !Array.isArray(answer.selected)
+            || !answer.selected.every(function (label) { return typeof label === 'string'; })
+            || (answer.custom !== undefined && typeof answer.custom !== 'string')) return null;
+          var clean = { id: answer.id, selected: answer.selected.slice() };
+          if (typeof answer.custom === 'string' && answer.custom !== '') clean.custom = answer.custom;
+          answers.push(clean);
+        }
+        return { answers: answers };
+      }
+
+      function questionAnswerValues(answers, id) {
+        var answer = answers.find(function (item) { return item.id === id; });
+        if (!answer) return [];
+        var custom = answer.custom && answer.custom.trim() ? [answer.custom.trim()] : [];
+        return answer.selected.concat(custom);
+      }
+
+      function questionAnswerHeading(question) {
+        return question.header && question.header !== question.question
+          ? question.header + ' — ' + question.question
+          : question.question;
+      }
+
+      function questionAnswerBlockText(question, answers) {
+        var values = questionAnswerValues(answers, question.id);
+        return questionAnswerHeading(question) + '\n' + (values.length ? '回答：' + values.join(', ') : '已跳过');
+      }
+
+      function questionAnswerCopyText(questions, answers) {
+        return questions.map(function (question) { return questionAnswerBlockText(question, answers); }).join('\n\n');
+      }
+
       function historyAssistantParts(data) {
         var blocks = data && data.message && Array.isArray(data.message.content) ? data.message.content : [];
-        return { reasoning: historyBlockText(blocks, 'reasoning'), content: historyBlockText(blocks, 'text') };
+        var toolCalls = [];
+        blocks.forEach(function (block) {
+          if (block && block.type === 'tool-call') toolCalls.push({ id: block.id, name: block.name, arguments: block.arguments });
+        });
+        return {
+          reasoning: historyBlockText(blocks, 'reasoning'),
+          content: historyBlockText(blocks, 'text'),
+          toolCalls: toolCalls
+        };
       }
 
       function historyTiming(data) {
@@ -1282,6 +1510,11 @@
         var blocks = [];
         if (reasoning) blocks.push({ type: 'reasoning', text: reasoning });
         if (content) blocks.push({ type: 'text', text: content });
+        if (Array.isArray(options.toolCalls)) {
+          options.toolCalls.forEach(function (call) {
+            blocks.push({ type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments });
+          });
+        }
         var data = {
           turn: turnNumber,
           step: step,
@@ -1320,15 +1553,25 @@
 
       function historyRequestConfig(data) {
         var config = data && data.header && data.header.config;
-        return config ? { provider: config.provider, model: config.model, reasoningEffort: config.reasoningEffort, maxTokens: config.maxTokens } : null;
+        if (!config) return null;
+        var result = { provider: config.provider, model: config.model, reasoningEffort: config.reasoningEffort, maxTokens: config.maxTokens };
+        if (Array.isArray(data.header.tools)) result.tools = data.header.tools;
+        return result;
       }
 
-      function normalizeHistoryContentBlocks(rawBlocks, allowEmpty) {
+      function normalizeHistoryContentBlocks(rawBlocks, allowEmpty, allowToolCalls) {
         if (!Array.isArray(rawBlocks)) return null;
         var blocks = [];
         for (var i = 0; i < rawBlocks.length; i++) {
           var block = rawBlocks[i];
-          if (!isHistoryObject(block) || (block.type !== 'reasoning' && block.type !== 'text') || typeof block.text !== 'string') return null;
+          if (!isHistoryObject(block)) return null;
+          if (block.type === 'tool-call') {
+            if (allowToolCalls !== true || typeof block.id !== 'string' || !block.id
+              || typeof block.name !== 'string' || !block.name || typeof block.arguments !== 'string') return null;
+            blocks.push({ type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments });
+            continue;
+          }
+          if ((block.type !== 'reasoning' && block.type !== 'text') || typeof block.text !== 'string') return null;
           if (!block.text) continue;
           blocks.push({ type: block.type, text: block.text });
         }
@@ -1544,7 +1787,7 @@
       function upgradeV5SystemSourceToV6(message) {
         if (!message.source || !Array.isArray(message.source.sections)) {
           message.source.sections = (message.content || []).map(function (block, index) {
-            return { name: 'zhibank:system-prompt' + (index ? ':' + index : ''), state: 'active', order: index, contentIndex: index };
+            return { name: AI_SYSTEM_SECTION_NAME + (index ? ':' + index : ''), state: 'active', order: index, contentIndex: index };
           });
         }
         return message;
@@ -1581,6 +1824,7 @@
         ['rpcId', 'clientTimeZone', 'form'].forEach(function (key) {
           if (typeof data.source[key] === 'string' && data.source[key]) source[key] = data.source[key];
         });
+        if (typeof data.source.summary === 'string' && data.source.summary) source.summary = data.source.summary;
         var clean = { role: 'user', content: blocks, source: source, id: data.id };
         if (data.timeKnown === false) clean.timeKnown = false;
         return clean;
@@ -1626,7 +1870,7 @@
           || !isHistoryObject(message.source) || message.source.kind !== 'model'
           || typeof message.source.provider !== 'string' || !message.source.provider
           || typeof message.source.model !== 'string' || !getAiModel(message.source.model)) return null;
-        var blocks = normalizeHistoryContentBlocks(message.content, isAttempt === true);
+        var blocks = normalizeHistoryContentBlocks(message.content, isAttempt === true, true);
         if (!blocks) return null;
         var source = { kind: 'model', provider: message.source.provider, model: message.source.model };
         if (message.source.replayState !== undefined) {
@@ -1663,7 +1907,57 @@
       function normalizeV6RequestHeader(data) {
         var clean = normalizeV5RequestHeader(data);
         if (!clean) return null;
+        if (data.header.tools !== undefined) {
+          if (!Array.isArray(data.header.tools)) return null;
+          var tools = [];
+          for (var i = 0; i < data.header.tools.length; i++) {
+            var tool = data.header.tools[i];
+            if (!isHistoryObject(tool) || typeof tool.name !== 'string' || !tool.name
+              || !isHistoryObject(tool.parameters)) return null;
+            try { tools.push(JSON.parse(JSON.stringify(tool))); } catch (error) { return null; }
+          }
+          clean.header.tools = tools;
+        }
         if (data.startsSeries === true) clean.startsSeries = true;
+        return clean;
+      }
+
+      function normalizeV6ToolCall(data) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0
+          || typeof data.callId !== 'string' || !data.callId
+          || typeof data.name !== 'string' || !data.name
+          || typeof data.arguments !== 'string') return null;
+        return { turn: data.turn, step: data.step, callId: data.callId, name: data.name, arguments: data.arguments };
+      }
+
+      function normalizeV6ToolResult(data) {
+        if (!isHistoryObject(data) || !Number.isInteger(data.turn) || data.turn <= 0
+          || !Number.isInteger(data.step) || data.step <= 0 || !isHistoryObject(data.message)) return null;
+        var message = data.message;
+        if (message.role !== 'tool' || typeof message.id !== 'string' || !message.id
+          || typeof message.toolCallId !== 'string' || !message.toolCallId
+          || !isHistoryObject(message.source) || message.source.kind !== 'tool'
+          || message.source.callId !== message.toolCallId) return null;
+        if (message.isError !== undefined && typeof message.isError !== 'boolean') return null;
+        var blocks = normalizeHistoryTextBlocks(message.content, true);
+        if (!blocks) return null;
+        var cleanMessage = {
+          role: 'tool',
+          source: { kind: 'tool', callId: message.toolCallId },
+          toolCallId: message.toolCallId,
+          content: blocks,
+          id: message.id
+        };
+        if (typeof message.isError === 'boolean') cleanMessage.isError = message.isError;
+        var clean = { turn: data.turn, step: data.step, message: cleanMessage };
+        if (data.error !== undefined) {
+          if (message.isError !== true || !isHistoryObject(data.error)
+            || typeof data.error.name !== 'string' || !data.error.name
+            || typeof data.error.code !== 'string' || !data.error.code) return null;
+          clean.error = { name: data.error.name, code: data.error.code };
+          if (typeof data.error.reason === 'string' && data.error.reason) clean.error.reason = data.error.reason;
+        }
         return clean;
       }
 
@@ -1726,6 +2020,12 @@
           } else if (event.type === 'user/message') {
             clean = normalizeV6UserMessage(data);
             if (!clean) return null;
+          } else if (event.type === 'tool/call') {
+            clean = normalizeV6ToolCall(data);
+            if (!clean) return null;
+          } else if (event.type === 'tool/result') {
+            clean = normalizeV6ToolResult(data);
+            if (!clean) return null;
           } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
             clean = normalizeV6AssistantData(data, event.type === 'assistant/attempt');
             if (!clean) return null;
@@ -1743,6 +2043,16 @@
           }
           var normalizedEvent = { type: event.type, seq: event.seq, time: event.time, data: clean };
           if (AI_HISTORY_SURFACE_TYPES.indexOf(event.type) >= 0) normalizedEvent.surfaceOp = 'append';
+          if (event.sourceEventSeqs !== undefined) {
+            if (event.type !== 'tool/result' || !Array.isArray(event.sourceEventSeqs)) return null;
+            normalizedEvent.sourceEventSeqs = [];
+            for (var sourceIndex = 0; sourceIndex < event.sourceEventSeqs.length; sourceIndex++) {
+              var sourceSeq = event.sourceEventSeqs[sourceIndex];
+              if (!Number.isInteger(sourceSeq) || sourceSeq < 0 || sourceSeq >= event.seq
+                || normalizedEvent.sourceEventSeqs.indexOf(sourceSeq) >= 0) return null;
+              normalizedEvent.sourceEventSeqs.push(sourceSeq);
+            }
+          }
           events.push(normalizedEvent);
         }
         return events;
@@ -1754,14 +2064,32 @@
         var assistantsByTurn = Object.create(null);
         var turnStarts = Object.create(null);
         var turnPrompts = Object.create(null);
+        var turnContexts = Object.create(null);
+        var injectedTurns = Object.create(null);
+        var toolCallOwners = new Map();
+        var currentTurn = 0;
         var hasEarlierPrompt = false;
         var currentModel = DEFAULT_AI_MODEL;
         var currentEffort = DEFAULT_AI_REASONING_EFFORT;
+        function attachTurnInjected(message, turnNumber) {
+          if (injectedTurns[turnNumber]) return message;
+          injectedTurns[turnNumber] = true;
+          var prompt = turnPrompts[turnNumber];
+          if (prompt) {
+            message.systemPrompt = prompt.text;
+            if (prompt.update) message.systemPromptUpdate = true;
+            if (prompt.summary) message.systemPromptSummary = prompt.summary;
+          }
+          var contexts = turnContexts[turnNumber];
+          if (contexts && contexts.length) message.contextInjections = contexts.slice();
+          return message;
+        }
         for (var index = 0; index < events.length; index++) {
           var event = events[index];
           var data = event.data;
           if (event.type === 'turn/start') {
             turnStarts[data.turn] = { time: event.time, timed: data.timed === true };
+            currentTurn = data.turn;
           } else if (event.type === 'request/header') {
             var headerConfig = historyRequestConfig(data);
             if (headerConfig && getAiModel(headerConfig.model)) {
@@ -1771,28 +2099,27 @@
           } else if (event.type === 'request/context') {
             if (getAiModel(data.model)) currentModel = data.model;
           } else if (event.type === 'model/selection') {
-            var previousModelId = currentModel;
-            var previousModelInfo = getAiModel(previousModelId);
             var nextModelInfo = getAiModel(data.model);
             if (nextModelInfo) {
-              if (previousModelId !== data.model) {
-                messages.push({
-                  role: 'model-switch',
-                  content: '切换模型 ' + (previousModelInfo ? previousModelInfo.name : previousModelId) + '→' + nextModelInfo.name,
-                  time: event.time,
-                  from: previousModelId,
-                  to: data.model,
-                  fromName: previousModelInfo ? previousModelInfo.name : previousModelId,
-                  toName: nextModelInfo.name
-                });
-              }
               currentModel = data.model;
               if (getAiEffort(data.reasoningEffort)) currentEffort = data.reasoningEffort;
             }
           } else if (event.type === 'system/message') {
-            turnPrompts[data.turn] = { text: historySystemText(data), update: hasEarlierPrompt };
+            turnPrompts[data.turn] = {
+              text: historySystemText(data),
+              update: hasEarlierPrompt,
+              summary: historySystemSectionSummary(data)
+            };
             hasEarlierPrompt = true;
           } else if (event.type === 'user/message') {
+            var contextInjection = historyContextInjection(data);
+            if (contextInjection) {
+              if (currentTurn > 0) {
+                if (!turnContexts[currentTurn]) turnContexts[currentTurn] = [];
+                turnContexts[currentTurn].push(contextInjection);
+              }
+              continue;
+            }
             var user = { role: 'user', content: historyUserText(data) };
             if (data.timeKnown !== false) user.time = event.time;
             messages.push(user);
@@ -1804,7 +2131,15 @@
             if (data.timeKnown !== false) assistant.time = event.time;
             assistant.model = getAiModel(sourceModel) ? sourceModel : DEFAULT_AI_MODEL;
             assistant.reasoningEffort = getAiEffort(currentEffort) ? currentEffort : DEFAULT_AI_REASONING_EFFORT;
+            assistant.step = data.step;
             if (parts.reasoning) assistant.reasoning = parts.reasoning;
+            if (parts.toolCalls.length) {
+              assistant.toolCalls = parts.toolCalls.map(function (call) {
+                var record = { id: call.id, name: call.name, arguments: call.arguments };
+                toolCallOwners.set(call.id, { assistant: assistant, call: record });
+                return record;
+              });
+            }
             if (typeof timing.reasoningMs === 'number') assistant.reasoningMs = timing.reasoningMs;
             if (typeof timing.decodeMs === 'number') assistant.decodeMs = timing.decodeMs;
             if (data.finishReason) assistant.finishReason = historyFinishReasonKind(data.finishReason);
@@ -1812,12 +2147,39 @@
             // interrupted 是事件自己的标记，要跟着 assistant 留到界面；它不是 error，
             // 所以后面按 error 走的分支碰不到它。
             if (data.interrupted === true) assistant.interrupted = true;
-            if (turnPrompts[data.turn]) {
-              assistant.systemPrompt = turnPrompts[data.turn].text;
-              if (turnPrompts[data.turn].update) assistant.systemPromptUpdate = true;
+            attachTurnInjected(assistant, data.turn);
+            if (assistantsByTurn[data.turn] && assistantsByTurn[data.turn] !== assistant) {
+              assistantsByTurn[data.turn].intermediate = true;
             }
             messages.push(assistant);
             assistantsByTurn[data.turn] = assistant;
+          } else if (event.type === 'tool/call') {
+            // The call's arguments are already projected from the preceding
+            // assistant/message; the event remains in the log for DSH-shaped replay.
+          } else if (event.type === 'tool/result') {
+            var resultMessage = data.message;
+            var resultOwner = toolCallOwners.get(resultMessage.toolCallId);
+            if (resultOwner) {
+              resultOwner.call.result = {
+                text: historyBlockText(resultMessage.content, 'text'),
+                isError: resultMessage.isError === true
+              };
+              if (data.error) resultOwner.call.result.error = JSON.parse(JSON.stringify(data.error));
+              if (!resultOwner.call.result.isError && resultOwner.call.name === 'ask_user_question') {
+                var answeredQuestions = askQuestionsFromArguments(resultOwner.call.arguments);
+                var answerValue = askAnswersFromResultText(resultOwner.call.result.text);
+                if (answeredQuestions && answerValue) {
+                  messages.push({
+                    role: 'question-answer',
+                    callId: resultMessage.toolCallId,
+                    questions: answeredQuestions,
+                    answers: answerValue.answers,
+                    time: event.time,
+                    content: questionAnswerCopyText(answeredQuestions, answerValue.answers)
+                  });
+                }
+              }
+            }
           } else if (event.type === 'assistant/attempt') {
             var attemptParts = historyAssistantParts(data);
             var attemptTiming = historyTiming(data);
@@ -1846,10 +2208,8 @@
             if (typeof failedAttempt.reasoningMs === 'number') failed.reasoningMs = failedAttempt.reasoningMs;
             if (failedAttempt.finishReason) failed.finishReason = failedAttempt.finishReason;
             if (data.usage) failed.usage = data.usage;
-            if (turnPrompts[data.turn]) {
-              failed.systemPrompt = turnPrompts[data.turn].text;
-              if (turnPrompts[data.turn].update) failed.systemPromptUpdate = true;
-            }
+            if (assistantsByTurn[data.turn]) assistantsByTurn[data.turn].intermediate = true;
+            attachTurnInjected(failed, data.turn);
             messages.push(failed);
             delete attempts[data.turn];
           } else if (event.type === 'turn/end' && data.reason.kind === 'aborted') {
@@ -1875,10 +2235,8 @@
               if (stoppedTurnStart && stoppedTurnStart.timed) {
                 stoppedWithoutContent.turnDurationMs = Math.max(0, event.time - stoppedTurnStart.time);
               }
-              if (turnPrompts[data.turn]) {
-                stoppedWithoutContent.systemPrompt = turnPrompts[data.turn].text;
-                if (turnPrompts[data.turn].update) stoppedWithoutContent.systemPromptUpdate = true;
-              }
+              if (assistantsByTurn[data.turn]) assistantsByTurn[data.turn].intermediate = true;
+              attachTurnInjected(stoppedWithoutContent, data.turn);
               messages.push(stoppedWithoutContent);
             }
           } else if (event.type === 'turn/end' && data.reason.kind === 'max-tokens') {
@@ -1901,6 +2259,46 @@
           }
         }
         return messages;
+      }
+
+      // Rebuild the OpenAI-compatible request history from the derived view.
+      // Context injections remain user-role context; a tool-using assistant
+      // turn replays its tool_calls followed by each paired tool result.
+      function buildRequestHistoryFromMessages(messages) {
+        var out = [];
+        (messages || []).forEach(function (message) {
+          if (message.role === 'assistant' && Array.isArray(message.contextInjections)) {
+            message.contextInjections.forEach(function (contextInjection) {
+              out.push({ role: 'user', content: contextInjection.content });
+            });
+          }
+          if (message.role === 'assistant') {
+            if (message.error) return;
+            var toolCalls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
+            if (toolCalls.length) {
+              // An incomplete tool step cannot be replayed without every
+              // matching tool result; do not create an invalid provider request.
+              if (toolCalls.some(function (call) { return !call.result; })) return;
+              out.push({
+                role: 'assistant',
+                content: typeof message.content === 'string' && message.content.trim() ? message.content : null,
+                tool_calls: toolCalls.map(function (call) {
+                  return { id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } };
+                })
+              });
+              toolCalls.forEach(function (call) {
+                out.push({ role: 'tool', tool_call_id: call.id, content: call.result.text });
+              });
+              return;
+            }
+            if (message.syntheticStopped !== true && typeof message.content === 'string' && message.content.trim()) {
+              out.push({ role: 'assistant', content: message.content });
+            }
+            return;
+          }
+          if (message.role === 'user') out.push({ role: 'user', content: message.content });
+        });
+        return out;
       }
 
       function appendConversationEvent(conversation, type, data, time) {
@@ -2582,7 +2980,7 @@
         if (!backToBottomBtn) return;
         var show = !!conversationScroll &&
           main.getAttribute('data-view') === 'chat' &&
-          activeSessionView === 'chat' &&
+          (activeSessionView === 'chat' || activeSessionView === 'trajectory') &&
           !isNearBottom();
         backToBottomBtn.hidden = !show;
       }
@@ -2596,35 +2994,95 @@
         if (!backToBottomBtn) return;
         backToBottomBtn.addEventListener('click', function () {
           if (!conversationScroll) return;
+          if (activeSessionView === 'trajectory') {
+            var conversation = getActiveConversation();
+            if (conversation) {
+              // 回到底部就是要看最新一轮；把尚未分页加载的轨迹一起补齐，再一次落到真正底部。
+              trajectoryRenderCount = Number.MAX_SAFE_INTEGER;
+              renderTrajectoryView(conversation);
+            }
+          }
           conversationScroll.scrollTop = conversationScroll.scrollHeight;
           updateBackToBottomButton();
         });
         updateBackToBottomButton();
       }
 
-      function syncComposerHeightReservation() {
-        if (!conversationShell || !composerHost) return;
-        var nextHeight = Math.ceil(composerHost.getBoundingClientRect().height);
-        if (!nextHeight) return;
-        var previous = conversationShell.style.getPropertyValue('--ai-composer-height');
-        if (previous === nextHeight + 'px') return;
-        var stick = isNearBottom();
-        conversationShell.style.setProperty('--ai-composer-height', nextHeight + 'px');
-        if (stick) {
-          scrollToBottom();
-          requestAnimationFrame(function () { scrollToBottom(); });
-        } else {
-          updateBackToBottomButton();
+      var stickyHeaderFrame = 0;
+
+      function closestVerticalScroller(element) {
+        var parent = element.parentElement;
+        while (parent && parent !== document.documentElement) {
+          var overflowY = getComputedStyle(parent).overflowY;
+          if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') && parent.clientHeight > 0) return parent;
+          parent = parent.parentElement;
         }
+        return conversationScroll || null;
       }
 
-      function initComposerHeightReservation() {
-        if (!conversationShell || !composerHost) return;
-        syncComposerHeightReservation();
+      function updateStickyHeaderStates() {
+        stickyHeaderFrame = 0;
+        document.querySelectorAll('.md-code-block.is-sticky-long').forEach(function (block) {
+          var bar = block.querySelector(':scope > .md-code-bar');
+          var scroller = closestVerticalScroller(block);
+          if (!bar || !scroller) return;
+          var view = scroller.getBoundingClientRect();
+          var barRect = bar.getBoundingClientRect();
+          var blockRect = block.getBoundingClientRect();
+          var stuck = barRect.top <= view.top + 2 && blockRect.bottom > view.top + Math.max(1, barRect.height);
+          bar.classList.toggle('is-sticky-active', stuck);
+        });
+        document.querySelectorAll('.assistant-process.is-sticky-long').forEach(function (host) {
+          var summary = host.querySelector(':scope > .turn-process');
+          var scroller = closestVerticalScroller(host);
+          if (!summary || !scroller) return;
+          var view = scroller.getBoundingClientRect();
+          var summaryRect = summary.getBoundingClientRect();
+          var hostRect = host.getBoundingClientRect();
+          var stuck = summaryRect.top <= view.top + 2 && hostRect.bottom > view.top + Math.max(1, summaryRect.height);
+          summary.classList.toggle('is-sticky-active', stuck);
+        });
+      }
+
+      function scheduleStickyHeaderStateUpdate() {
+        if (stickyHeaderFrame) return;
+        stickyHeaderFrame = requestAnimationFrame(updateStickyHeaderStates);
+      }
+
+      // DSH only needs CSS sticky because its opened header is always considered pinned. Here the
+      // user asked for it only on genuinely long content, so measure against the nearest scroll
+      // viewport. The active class switches only the masking fill: at rest long headers keep their
+      // translucent fill; while pinned they cover content crossing under them.
+      function refreshStickyDisclosures() {
+        document.querySelectorAll('.md-code-block').forEach(function (block) {
+          var bar = block.querySelector(':scope > .md-code-bar');
+          var scroller = closestVerticalScroller(block);
+          var isLong = !!(bar && scroller && block.getClientRects().length && block.offsetHeight > scroller.clientHeight);
+          block.classList.toggle('is-sticky-long', isLong);
+          if (!isLong && bar) bar.classList.remove('is-sticky-active');
+        });
+        document.querySelectorAll('.assistant-process').forEach(function (host) {
+          var summary = host.querySelector(':scope > .turn-process');
+          var detail = host.querySelector(':scope > .assistant-process-detail');
+          var turn = host.closest('.assistant-turn');
+          var scroller = closestVerticalScroller(host);
+          var expanded = !!(turn && turn.getAttribute('data-process-expanded') === 'true' && detail && !detail.hidden);
+          var isLong = !!(expanded && summary && scroller && host.getClientRects().length && host.offsetHeight > scroller.clientHeight);
+          host.classList.toggle('is-sticky-long', isLong);
+          if (!isLong && summary) summary.classList.remove('is-sticky-active');
+        });
+        scheduleStickyHeaderStateUpdate();
+      }
+
+      function initStickyDisclosureHeaders() {
+        if (conversationScroll) conversationScroll.addEventListener('scroll', scheduleStickyHeaderStateUpdate, { passive: true });
+        window.addEventListener('resize', refreshStickyDisclosures);
         if (typeof ResizeObserver === 'function') {
-          new ResizeObserver(function () { syncComposerHeightReservation(); }).observe(composerHost);
+          var stickyResizeObserver = new ResizeObserver(function () { refreshStickyDisclosures(); });
+          if (thread) stickyResizeObserver.observe(thread);
+          if (trajectoryView) stickyResizeObserver.observe(trajectoryView);
         }
-        window.addEventListener('resize', syncComposerHeightReservation);
+        refreshStickyDisclosures();
       }
 
       if (backToBottomBtn) {
@@ -2634,6 +3092,8 @@
       function renderAssistantBody(turn) {
         var stick = isNearBottom();
         turn.body.innerHTML = assistantMarkdown.renderMarkdown(turn.text);
+        enhanceLazyMedia(turn.body);
+        refreshStickyDisclosures();
         if (stick) scrollToBottom();
       }
 
@@ -2673,6 +3133,7 @@
         var action = expanded ? '收起' : '展开';
         summary.setAttribute('aria-label', summaryText + '，过程已' + (expanded ? '展开' : '折叠') + '，点击' + action);
         summary.title = '点击' + action + '本轮过程';
+        refreshStickyDisclosures();
       }
 
       function wireAssistantProcessSummary(summary, element) {
@@ -2692,10 +3153,11 @@
           reasoningBody.hidden = !open;
           reasoningRow.setAttribute('aria-expanded', open ? 'true' : 'false');
           if (open) reasoningBody.textContent = turn.reasoning;
+          refreshStickyDisclosures();
         });
       }
 
-      function createAssistantTurn() {
+      function createAssistantTurn(inheritedTurn) {
         var element = assistantTemplate.cloneNode(true);
         element.setAttribute('data-status', 'running');
         element.setAttribute('aria-busy', 'true');
@@ -2715,18 +3177,32 @@
           firstDeltaAt: null,
           reasoningStartedAt: null,
           reasoningEndedAt: null,
-          // 这个 controller 管整轮（含多次重试），不会换新对象。停止后 signal 一直保持 aborted，
-          // 因此后面的 API 调用会在入口就被拦住，而不是误以为还可以继续发。
-          controller: typeof window.AbortController === 'function' ? new window.AbortController() : null,
-          stopRequested: false,
+          // controller 管整轮（含多次重试和工具后的下一个 step），不会换新对象。
+          controller: inheritedTurn && inheritedTurn.controller
+            ? inheritedTurn.controller
+            : (typeof window.AbortController === 'function' ? new window.AbortController() : null),
+          stopRequested: inheritedTurn ? inheritedTurn.stopRequested === true : false,
           // 流式中断时 openAIChatStream 不会返回 result，只能靠途中攒下的这两个值落盘。
           streamMeta: null,
           streamUsage: null,
-          generation: chat.generation,
+          generation: inheritedTurn ? inheritedTurn.generation : chat.generation,
+          stepNumber: 1,
           renderScheduled: false
         };
         wireReasoningToggle(reasoningRow, reasoningBody, turn);
         return turn;
+      }
+
+      function createNextAssistantStep(previousTurn) {
+        var nextTurn = createAssistantTurn(previousTurn);
+        nextTurn.turnNumber = previousTurn.turnNumber;
+        nextTurn.stepNumber = (previousTurn.stepNumber || 1) + 1;
+        nextTurn.modelId = previousTurn.modelId || DEFAULT_AI_MODEL;
+        var modelLabel = nextTurn.element.querySelector('.assistant-model');
+        if (modelLabel) modelLabel.textContent = nextTurn.modelId;
+        thread.appendChild(nextTurn.element);
+        chat.turn = nextTurn;
+        return nextTurn;
       }
 
       function setTurnRetryStatus(turn, text) {
@@ -3037,6 +3513,7 @@
       function assistantSpeechText(element, message) {
         var body = element && element.querySelector('.assistant-body');
         if (!body) return String(message && message.content || '').trim();
+        if (body.getAttribute('data-lazy-markdown') === 'pending') hydrateLazyAssistantBody(body);
         var chunks = [];
         var blockTags = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
         function separator() {
@@ -3312,8 +3789,8 @@
         row.type = 'button';
         row.className = 'process-row';
         row.setAttribute('aria-expanded', 'false');
-        var iconId = options.icon === 'document' ? 'i-document' : 'i-context';
-        var iconClass = options.icon === 'document' ? 'icon' : 'icon context-injection-glyph';
+        var iconId = options.icon === 'document' ? 'i-document' : (options.icon === 'question' ? 'i-question' : 'i-context');
+        var iconClass = options.icon === 'document' || options.icon === 'question' ? 'icon' : 'icon context-injection-glyph';
         row.innerHTML = '<span class="process-leading"><svg class="' + iconClass + '" aria-hidden="true"><use href="#' +
           iconId + '"/></svg></span>';
         var title = document.createElement('span');
@@ -3351,20 +3828,23 @@
         body.className = 'process-body';
         body.hidden = true;
         var pre = document.createElement('pre');
-        pre.textContent = options.body;
         body.appendChild(pre);
         row.addEventListener('click', function () {
           var open = body.hidden;
           body.hidden = !open;
           row.setAttribute('aria-expanded', open ? 'true' : 'false');
+          // 过程正文不随历史恢复一次性写满 DOM；第一次展开时才落入 <pre>。
+          if (open && !pre.textContent) pre.textContent = options.body || '';
+          refreshStickyDisclosures();
         });
         wrapper.appendChild(row);
         wrapper.appendChild(body);
+        wrapper._processOptions = options;
         container.appendChild(wrapper);
         return wrapper;
       }
 
-      function renderAssistantInjections(element, promptInfo) {
+      function renderAssistantInjections(element, promptInfo, contextInjections) {
         var host = element.querySelector('.assistant-process');
         if (!host) return;
         var detailHost = host.querySelector('.assistant-process-detail') || host;
@@ -3379,10 +3859,530 @@
           appendProcessDisclosure(injections, {
             icon: 'document',
             title: promptInfo.update ? '系统提示词更新' : '系统提示词',
+            summary: promptInfo.summary || '',
             body: promptInfo.text
           });
         }
+        (contextInjections || []).forEach(function (contextInjection) {
+          appendProcessDisclosure(injections, {
+            icon: 'context',
+            title: '上下文注入',
+            source: contextInjection.sourceKind || '',
+            summary: contextInjection.summary || '',
+            body: contextInjection.content || ''
+          });
+        });
         if (!injections.childNodes.length) injections.remove();
+      }
+
+      function recommendedQuestionOptions(question) {
+        var labels = (question.options || []).map(function (option) { return option.label; });
+        var candidates = question.multiSelect === true ? labels : labels.slice(0, 1);
+        return candidates.filter(function (label) { return parseRecommendedLabel(label).recommended; });
+      }
+
+      function newQuestionDraft(question) {
+        return { selected: recommendedQuestionOptions(question), custom: '', skipped: false };
+      }
+
+      function questionDraftAnswered(draft) {
+        return !!draft && (draft.selected.length > 0 || draft.custom.trim() !== '');
+      }
+
+      function questionDraftComplete(draft) {
+        return questionDraftAnswered(draft) || !!(draft && draft.skipped);
+      }
+
+      function submittedQuestionAnswer(question, draft) {
+        if (draft.skipped) return { id: question.id, selected: [] };
+        var custom = draft.custom.trim();
+        var answer = {
+          id: question.id,
+          selected: custom === '' || question.multiSelect === true
+            ? draft.selected.map(function (label) { return submittedQuestionOptionLabel(question, label); })
+            : []
+        };
+        if (custom !== '') answer.custom = custom;
+        return answer;
+      }
+
+      function questionAbortError(code, message) {
+        return { name: 'UserQuestionError', code: code, message: message };
+      }
+
+      function finishQuestionCard(state, outcome) {
+        if (!state || state.settled) return;
+        state.settled = true;
+        state.busy = true;
+        if (state.signal && state.onAbort) state.signal.removeEventListener('abort', state.onAbort);
+        if (activeQuestionState === state) activeQuestionState = null;
+        questionCardHost.textContent = '';
+        questionCardHost.hidden = true;
+        composerHost.classList.remove('is-question-open');
+        syncSendState();
+        resizeInput();
+        renderComposerStats();
+        if (state.resolve) state.resolve(outcome);
+      }
+
+      function cancelQuestionCard(state) {
+        if (!state || state.settled) return;
+        finishQuestionCard(state, {
+          ok: false,
+          error: questionAbortError('ASK_CANCELLED', 'the user cancelled ask_user_question')
+        });
+      }
+
+      function focusQuestionCard(state, optionIndex) {
+        if (!state.root) return;
+        var target = null;
+        if (typeof optionIndex === 'number') target = state.root.querySelector('.question-option[data-question-option-index="' + optionIndex + '"]');
+        if (!target) target = state.root.querySelector('.question-option') || state.root.querySelector('.question-custom');
+        if (target) target.focus({ preventScroll: true });
+      }
+
+      function syncQuestionCardState(state, keepInput) {
+        if (!state || !state.root) return;
+        var question = state.questions[state.index];
+        var draft = state.drafts[state.index];
+        var optionButtons = state.root.querySelectorAll('.question-option');
+        for (var i = 0; i < optionButtons.length; i++) {
+          var option = (question.options || [])[i];
+          var selected = !!option && draft.selected.indexOf(option.label) >= 0;
+          var button = optionButtons[i];
+          button.setAttribute('aria-checked', selected ? 'true' : 'false');
+          button.classList.toggle('is-selected', selected);
+          var mark = button.querySelector('.question-option-mark');
+          if (mark && question.multiSelect === true) {
+            mark.classList.toggle('is-checked', selected);
+            mark.innerHTML = selected ? '<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>' : '';
+          }
+        }
+        var customInput = state.root.querySelector('.question-custom');
+        if (customInput && !keepInput && customInput.value !== draft.custom) customInput.value = draft.custom;
+        var feedback = state.root.querySelector('.question-feedback');
+        if (feedback) feedback.textContent = state.error || '';
+        var previous = state.root.querySelector('.question-pager-prev');
+        var next = state.root.querySelector('.question-pager-next');
+        var skip = state.root.querySelector('.question-skip');
+        var proceed = state.root.querySelector('.question-continue');
+        var close = state.root.querySelector('.question-card-close');
+        var busy = state.busy === true;
+        if (previous) previous.disabled = busy || state.index === 0;
+        if (next) next.disabled = busy || state.index === state.questions.length - 1;
+        if (skip) skip.disabled = busy;
+        if (close) close.disabled = busy;
+        if (proceed) {
+          proceed.disabled = busy || !questionDraftAnswered(draft);
+          proceed.textContent = state.index === state.questions.length - 1 ? '提交' : '下一题';
+        }
+      }
+
+      function renderQuestionCard(state, focusOptionIndex) {
+        var question = state.questions[state.index];
+        var draft = state.drafts[state.index];
+        questionCardHost.textContent = '';
+        var card = document.createElement('section');
+        card.className = 'question-card';
+        card.setAttribute('role', 'region');
+        card.setAttribute('aria-labelledby', 'activeQuestionTitle');
+        card.setAttribute('data-question-index', String(state.index));
+
+        var header = document.createElement('header');
+        header.className = 'question-card-header';
+        var headingBlock = document.createElement('div');
+        headingBlock.className = 'question-card-heading-block';
+        if (typeof question.header === 'string' && question.header !== '') {
+          var eyebrow = document.createElement('div');
+          eyebrow.className = 'question-card-eyebrow';
+          eyebrow.textContent = question.header;
+          headingBlock.appendChild(eyebrow);
+        }
+        header.appendChild(headingBlock);
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'question-card-icon-btn question-card-close';
+        close.setAttribute('aria-label', '放弃整组问题');
+        close.title = '放弃整组问题';
+        close.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>';
+        close.addEventListener('click', function () { cancelQuestionCard(state); });
+        header.appendChild(close);
+        card.appendChild(header);
+
+        var body = document.createElement('div');
+        body.className = 'question-card-body';
+        var title = document.createElement('h2');
+        title.id = 'activeQuestionTitle';
+        title.className = 'question-card-title';
+        title.textContent = question.question;
+        body.appendChild(title);
+
+        if (Array.isArray(question.options) && question.options.length) {
+          var options = document.createElement('div');
+          options.className = 'question-options';
+          options.setAttribute('role', question.multiSelect === true ? 'group' : 'radiogroup');
+          options.setAttribute('aria-label', question.question);
+          question.options.forEach(function (option, optionIndex) {
+            var display = parseRecommendedLabel(option.label);
+            var selected = draft.selected.indexOf(option.label) >= 0;
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'question-option' + (selected ? ' is-selected' : '');
+            button.setAttribute('role', question.multiSelect === true ? 'checkbox' : 'radio');
+            button.setAttribute('aria-checked', selected ? 'true' : 'false');
+            button.setAttribute('data-question-option-index', String(optionIndex));
+            button.setAttribute('aria-label', display.label);
+            var mark = document.createElement('span');
+            mark.className = 'question-option-mark' + (question.multiSelect === true ? ' is-checkbox' : ' is-number') + (selected && question.multiSelect === true ? ' is-checked' : '');
+            mark.setAttribute('aria-hidden', 'true');
+            mark.innerHTML = question.multiSelect === true
+              ? (selected ? '<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>' : '')
+              : String(optionIndex + 1);
+            button.appendChild(mark);
+            var copy = document.createElement('span');
+            copy.className = 'question-option-copy';
+            var label = document.createElement('span');
+            label.className = 'question-option-label';
+            label.textContent = display.label;
+            copy.appendChild(label);
+            if (display.recommended) {
+              var badge = document.createElement('span');
+              badge.className = 'question-recommended';
+              badge.textContent = '推荐';
+              copy.appendChild(badge);
+            }
+            if (option.description) {
+              var description = document.createElement('span');
+              description.className = 'question-option-description';
+              description.textContent = option.description;
+              copy.appendChild(description);
+              var descriptionId = 'activeQuestionOptionDescription-' + optionIndex;
+              button.setAttribute('aria-describedby', descriptionId);
+              description.id = descriptionId;
+            }
+            button.appendChild(copy);
+            button.addEventListener('click', function () {
+              if (state.settled) return;
+              var current = state.drafts[state.index];
+              if (question.multiSelect === true) {
+                var at = current.selected.indexOf(option.label);
+                current.selected = at >= 0
+                  ? current.selected.filter(function (item) { return item !== option.label; })
+                  : current.selected.concat([option.label]);
+              } else {
+                current.selected = [option.label];
+                current.custom = '';
+              }
+              current.skipped = false;
+              state.error = '';
+              if (question.multiSelect !== true && state.index < state.questions.length - 1) state.index += 1;
+              renderQuestionCard(state, question.multiSelect === true ? optionIndex : undefined);
+            });
+            button.addEventListener('keydown', function (event) {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              submitQuestionBatch(state);
+            });
+            options.appendChild(button);
+          });
+          body.appendChild(options);
+        }
+
+        var custom = document.createElement('textarea');
+        custom.className = 'question-custom' + (question.options && question.options.length ? '' : ' is-only-answer');
+        custom.rows = 2;
+        custom.placeholder = '输入你的答案';
+        custom.setAttribute('aria-label', '输入你的答案');
+        custom.value = draft.custom;
+        custom.addEventListener('input', function () {
+          var current = state.drafts[state.index];
+          current.custom = custom.value;
+          if (question.multiSelect !== true) current.selected = [];
+          current.skipped = false;
+          state.error = '';
+          syncQuestionCardState(state, true);
+        });
+        custom.addEventListener('keydown', function (event) {
+          if (event.key !== 'Enter' || event.shiftKey || isImeComposing(event)) return;
+          event.preventDefault();
+          continueQuestionFlow(state);
+        });
+        body.appendChild(custom);
+        card.appendChild(body);
+
+        var footer = document.createElement('footer');
+        footer.className = 'question-card-footer';
+        var pager = document.createElement('div');
+        pager.className = 'question-pager';
+        var previous = document.createElement('button');
+        previous.type = 'button';
+        previous.className = 'question-card-icon-btn question-pager-prev';
+        previous.setAttribute('aria-label', '上一题');
+        previous.title = '上一题';
+        previous.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
+        previous.addEventListener('click', function () {
+          if (state.index <= 0) return;
+          state.index -= 1;
+          state.error = '';
+          renderQuestionCard(state);
+        });
+        pager.appendChild(previous);
+        var progress = document.createElement('span');
+        progress.className = 'question-progress';
+        progress.textContent = (state.index + 1) + ' / ' + state.questions.length;
+        pager.appendChild(progress);
+        var next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'question-card-icon-btn question-pager-next';
+        next.setAttribute('aria-label', '下一题');
+        next.title = '下一题';
+        next.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
+        next.addEventListener('click', function () {
+          if (state.index >= state.questions.length - 1) return;
+          state.index += 1;
+          state.error = '';
+          renderQuestionCard(state);
+        });
+        pager.appendChild(next);
+        footer.appendChild(pager);
+        var feedback = document.createElement('div');
+        feedback.className = 'question-feedback';
+        feedback.setAttribute('role', 'status');
+        feedback.setAttribute('aria-live', 'polite');
+        feedback.textContent = state.error || '';
+        footer.appendChild(feedback);
+        var actions = document.createElement('div');
+        actions.className = 'question-footer-actions';
+        var skip = document.createElement('button');
+        skip.type = 'button';
+        skip.className = 'question-btn question-skip';
+        skip.textContent = '跳过';
+        skip.addEventListener('click', function () { skipQuestion(state); });
+        actions.appendChild(skip);
+        var proceed = document.createElement('button');
+        proceed.type = 'button';
+        proceed.className = 'question-btn question-btn-primary question-continue';
+        proceed.addEventListener('click', function () { continueQuestionFlow(state); });
+        actions.appendChild(proceed);
+        footer.appendChild(actions);
+        card.appendChild(footer);
+        questionCardHost.appendChild(card);
+        state.root = card;
+        syncQuestionCardState(state, false);
+        focusQuestionCard(state, focusOptionIndex);
+      }
+
+      function continueQuestionFlow(state) {
+        if (!state || state.settled) return;
+        var draft = state.drafts[state.index];
+        if (!questionDraftAnswered(draft)) {
+          state.error = '请选择一个选项或填写自定义答案。';
+          syncQuestionCardState(state, true);
+          return;
+        }
+        if (state.index < state.questions.length - 1) {
+          state.index += 1;
+          state.error = '';
+          renderQuestionCard(state);
+          return;
+        }
+        submitQuestionBatch(state);
+      }
+
+      function submitQuestionBatch(state) {
+        if (!state || state.settled) return;
+        var missing = -1;
+        for (var i = 0; i < state.questions.length; i++) {
+          if (!questionDraftComplete(state.drafts[i])) { missing = i; break; }
+        }
+        if (missing >= 0) {
+          state.index = missing;
+          state.error = '请先完成这道问题。';
+          renderQuestionCard(state);
+          return;
+        }
+        var answers = state.questions.map(function (question, index) {
+          return submittedQuestionAnswer(question, state.drafts[index]);
+        });
+        finishQuestionCard(state, { ok: true, answers: answers });
+      }
+
+      function skipQuestion(state) {
+        if (!state || state.settled) return;
+        var draft = state.drafts[state.index];
+        draft.selected = [];
+        draft.custom = '';
+        draft.skipped = true;
+        state.error = '';
+        if (state.index < state.questions.length - 1) {
+          state.index += 1;
+          renderQuestionCard(state);
+          return;
+        }
+        submitQuestionBatch(state);
+      }
+
+      function openQuestionCard(questions, signal) {
+        return new Promise(function (resolve) {
+          if (activeQuestionState) {
+            finishQuestionCard(activeQuestionState, {
+              ok: false,
+              error: questionAbortError('ASK_CANCELLED', 'the user cancelled ask_user_question')
+            });
+          }
+          closeModelPicker(false);
+          closeUsagePopover(false);
+          closeWorkspacePicker(false);
+          var state = {
+            questions: questions,
+            index: 0,
+            drafts: questions.map(newQuestionDraft),
+            busy: false,
+            error: '',
+            settled: false,
+            resolve: resolve,
+            root: null,
+            signal: signal || null,
+            onAbort: null
+          };
+          activeQuestionState = state;
+          if (state.signal) {
+            state.onAbort = function () {
+              finishQuestionCard(state, {
+                ok: false,
+                error: questionAbortError('ASK_ABORTED', 'ask_user_question was aborted before the user answered')
+              });
+            };
+            if (state.signal.aborted) {
+              activeQuestionState = null;
+              resolve({ ok: false, error: questionAbortError('ASK_ABORTED', 'ask_user_question was aborted before the user answered') });
+              return;
+            }
+            state.signal.addEventListener('abort', state.onAbort, { once: true });
+          }
+          composerHost.classList.add('is-question-open');
+          questionCardHost.hidden = false;
+          renderQuestionCard(state);
+        });
+      }
+
+      function questionToolPresentation(call) {
+        if (call.name !== 'ask_user_question') {
+          return {
+            title: call.name || '工具',
+            summary: call.result ? (call.result.isError ? '失败' : '已完成') : '运行中',
+            stateClass: call.result ? (call.result.isError ? 'is-error' : 'is-done') : 'is-running',
+            body: call.result ? (call.result.text || '') : (call.arguments || '')
+          };
+        }
+        var validation = validateAskUserQuestionArguments(call.arguments);
+        var result = call.result || null;
+        var summary = '等待回答';
+        var stateClass = 'is-running';
+        var body = validation.ok ? validation.questions.map(questionAnswerHeading).join('\n\n') : call.arguments;
+        if (result) {
+          if (result.isError) {
+            var code = result.error && result.error.code;
+            summary = code === 'ASK_CANCELLED' ? '已取消' : (code === 'ASK_ABORTED' ? '已中断' : '失败');
+            stateClass = code === 'ASK_ABORTED' ? 'is-stopped' : (code === 'ASK_CANCELLED' ? 'is-done' : 'is-error');
+            body = result.text || '';
+          } else {
+            var parsedAnswers = askAnswersFromResultText(result.text);
+            if (validation.ok && parsedAnswers) {
+              var answered = parsedAnswers.answers.filter(function (answer) {
+                return answer.selected.length > 0 || (answer.custom !== undefined && answer.custom !== '');
+              }).length;
+              summary = answered + '/' + parsedAnswers.answers.length + ' 已回答';
+              body = questionAnswerCopyText(validation.questions, parsedAnswers.answers);
+            } else {
+              summary = '已结束';
+              body = result.text || '';
+            }
+            stateClass = 'is-done';
+          }
+        }
+        return { title: '提问', summary: summary, stateClass: stateClass, body: body };
+      }
+
+      function appendQuestionToolRow(container, call) {
+        var presentation = questionToolPresentation(call);
+        var wrapper = appendProcessDisclosure(container, {
+          icon: 'question',
+          title: presentation.title || '提问',
+          summary: presentation.summary,
+          body: presentation.body
+        });
+        wrapper.classList.add('question-tool-row', presentation.stateClass);
+        wrapper.setAttribute('data-tool', 'ask_user_question');
+        wrapper.setAttribute('data-call-id', call.id || '');
+        return wrapper;
+      }
+
+      function updateQuestionToolRow(wrapper, call) {
+        if (!wrapper) return;
+        var presentation = questionToolPresentation(call);
+        wrapper.classList.remove('is-running', 'is-done', 'is-error', 'is-stopped');
+        wrapper.classList.add(presentation.stateClass);
+        var summary = wrapper.querySelector('.process-summary');
+        if (summary) summary.textContent = presentation.summary;
+        var options = wrapper._processOptions;
+        if (options) {
+          options.summary = presentation.summary;
+          options.body = presentation.body;
+        }
+        var pre = wrapper.querySelector('.process-body pre');
+        if (pre && !wrapper.querySelector('.process-body').hidden) pre.textContent = presentation.body;
+      }
+
+      function renderStoredToolCalls(element, message) {
+        var detail = element.querySelector('.assistant-process-detail');
+        if (!detail || !Array.isArray(message.toolCalls)) return;
+        message.toolCalls.forEach(function (call) {
+          appendQuestionToolRow(detail, call);
+        });
+      }
+
+      function createQuestionAnswerBubble(message) {
+        var outer = document.createElement('div');
+        outer.className = 'question-answer-turn';
+        var bubble = document.createElement('div');
+        bubble.className = 'question-answer-bubble';
+        bubble.setAttribute('role', 'group');
+        bubble.setAttribute('aria-label', '问题与回答');
+        var label = document.createElement('div');
+        label.className = 'question-answer-label';
+        label.textContent = '问题与回答';
+        bubble.appendChild(label);
+        (message.questions || []).forEach(function (question) {
+          var item = document.createElement('div');
+          item.className = 'question-answer-item';
+          var heading = document.createElement('div');
+          heading.className = 'question-answer-question';
+          if (question.header && question.header !== question.question) {
+            var tag = document.createElement('span');
+            tag.className = 'question-answer-header';
+            tag.textContent = question.header;
+            heading.appendChild(tag);
+            heading.appendChild(document.createTextNode(' '));
+          }
+          heading.appendChild(document.createTextNode(question.question));
+          item.appendChild(heading);
+          var values = questionAnswerValues(message.answers || [], question.id);
+          var answer = document.createElement('div');
+          answer.className = 'question-answer-answer' + (values.length ? '' : ' is-skipped');
+          answer.textContent = values.length ? '回答：' + values.join(', ') : '已跳过';
+          item.appendChild(answer);
+          bubble.appendChild(item);
+        });
+        outer.appendChild(bubble);
+        var actions = document.createElement('div');
+        actions.className = 'message-actions question-answer-actions';
+        actions.setAttribute('role', 'group');
+        actions.setAttribute('aria-label', '回答操作');
+        appendMessageTime(actions, message.time);
+        appendCopyAction(actions, questionAnswerCopyText(message.questions || [], message.answers || []));
+        outer.appendChild(actions);
+        return outer;
       }
 
       function renderAssistantProcess(element, message, conversation) {
@@ -3427,9 +4427,12 @@
           wireAssistantProcessSummary(summary, element);
         }
         var promptInfo = message.systemPrompt
-          ? { text: message.systemPrompt, update: message.systemPromptUpdate === true }
+          ? { text: message.systemPrompt, update: message.systemPromptUpdate === true, summary: message.systemPromptSummary || '' }
           : null;
-        if (promptInfo && !host.querySelector('.process-injections')) renderAssistantInjections(element, promptInfo);
+        var contextInjections = Array.isArray(message.contextInjections) ? message.contextInjections : [];
+        if ((promptInfo || contextInjections.length) && !host.querySelector('.process-injections')) {
+          renderAssistantInjections(element, promptInfo, contextInjections);
+        }
         if (terminal) {
           // 停止不是普通完成：摘要不报耗时，只留“已停止”，也不折起来，用户得看得到自己停在哪一截。
           // 错误仍走下面原来的折叠失败摘要，两者别混成一种状态。
@@ -3702,6 +4705,11 @@
         for (var j = 0; j <= latestIndex; j++) {
           var item = conversation.messages[j];
           if (item.error || (item.role !== 'user' && item.role !== 'assistant')) continue;
+          if (item.role === 'assistant' && Array.isArray(item.contextInjections)) {
+            item.contextInjections.forEach(function (contextInjection) {
+              messageWeight += estimateContextWeight(contextInjection.content);
+            });
+          }
           messageWeight += estimateContextWeight(item.content);
         }
         var totalWeight = systemWeight + messageWeight;
@@ -4333,12 +5341,6 @@
             }, changedAt);
             conversation.updatedAt = changedAt;
             saveHistoryState();
-            var switchMessage = conversation.messages[conversation.messages.length - 1];
-            if (thread && switchMessage && switchMessage.role === 'model-switch') {
-              var stickToBottom = isNearBottom();
-              thread.appendChild(createModelSwitchStep(switchMessage));
-              if (stickToBottom) scrollToBottom();
-            }
             renderComposerStats();
             renderSessionList();
             if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
@@ -4401,49 +5403,16 @@
         var modelPane = panel.querySelector('[data-model-pane="model"]');
         if (rootPane) rootPane.hidden = pane !== 'root';
         if (modelPane) modelPane.hidden = pane !== 'model';
-        if (pane === 'model') {
-          var searchInput = panel.querySelector('.model-picker-search-input');
-          if (searchInput) {
-            searchInput.value = '';
-            filterModelPickerOptions(panel, '');
-          }
-          positionModelPicker();
-        } else {
-          positionModelPicker();
-        }
+        positionModelPicker();
         if (!focus) return;
         if (pane === 'model') {
-          var target = panel.querySelector('.model-picker-search-input')
-            || panel.querySelector('.model-option[aria-checked="true"]')
+          var target = panel.querySelector('.model-option[aria-checked="true"]')
             || panel.querySelector('.model-option');
           if (target) target.focus({ preventScroll: true });
         } else {
           var cell = panel.querySelector('[data-open-model-list]');
           if (cell) cell.focus({ preventScroll: true });
         }
-      }
-
-      function filterModelPickerOptions(panel, rawQuery) {
-        var input = panel.querySelector('.model-picker-search-input');
-        var query = String(rawQuery === undefined ? (input ? input.value : '') : rawQuery).trim().toLowerCase();
-        var options = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]'));
-        var visibleCount = 0;
-        options.forEach(function (option) {
-          var model = getAiModel(option.getAttribute('data-model-option'));
-          var haystack = ((model ? model.name : '') + ' ' + option.getAttribute('data-model-option')).toLowerCase();
-          var matches = !query || haystack.indexOf(query) !== -1;
-          option.hidden = !matches;
-          if (matches) visibleCount++;
-        });
-        var group = panel.querySelector('.model-option-group');
-        var list = panel.querySelector('.model-option-list');
-        var empty = panel.querySelector('.model-picker-empty');
-        var clear = panel.querySelector('.model-picker-search-clear');
-        if (group) group.hidden = visibleCount === 0;
-        if (list) list.hidden = visibleCount === 0;
-        if (empty) empty.hidden = visibleCount !== 0;
-        if (clear) clear.hidden = !(input && input.value !== '');
-        if (modelPickerPopover === panel) positionModelPicker();
       }
 
       function openModelPicker() {
@@ -4493,39 +5462,6 @@
         modelPane.setAttribute('role', 'group');
         modelPane.setAttribute('aria-label', '模型');
         modelPane.hidden = true;
-        var search = document.createElement('div');
-        search.className = 'model-picker-search';
-        search.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="model-picker-search-input" type="text" role="searchbox" aria-label="搜索模型…" aria-controls="modelPickerOptions" placeholder="搜索模型…" autocomplete="off" spellcheck="false"><button class="model-picker-search-clear" type="button" aria-label="清空模型搜索" hidden>&times;</button>';
-        var searchInput = search.querySelector('.model-picker-search-input');
-        var searchClear = search.querySelector('.model-picker-search-clear');
-        var searchComposing = false;
-        searchInput.addEventListener('compositionstart', function () { searchComposing = true; });
-        searchInput.addEventListener('compositionend', function () {
-          searchComposing = false;
-          filterModelPickerOptions(panel);
-        });
-        // Filter only on committed text. Pinyin letters are not a model query, and hiding options
-        // as they arrive is distracting while the IME candidate list is still open.
-        searchInput.addEventListener('input', function (event) {
-          if (searchComposing || isImeComposing(event)) return;
-          filterModelPickerOptions(panel);
-        });
-        searchClear.addEventListener('click', function () {
-          searchInput.value = '';
-          filterModelPickerOptions(panel);
-          searchInput.focus({ preventScroll: true });
-        });
-        search.addEventListener('keydown', function (event) {
-          if (isImeComposing(event)) return;
-          if (event.key === 'ArrowDown') {
-            var first = panel.querySelector('[data-model-option]:not([hidden])');
-            if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
-          } else if (event.key === 'Enter' && searchInput.value.trim() !== '') {
-            var matches = panel.querySelectorAll('[data-model-option]:not([hidden])');
-            if (matches.length === 1) { event.preventDefault(); matches[0].click(); }
-          }
-        });
-        modelPane.appendChild(search);
         var modelList = document.createElement('div');
         modelList.className = 'model-option-list';
         modelList.id = 'modelPickerOptions';
@@ -4556,7 +5492,7 @@
             closeModelPicker(true);
           });
           option.addEventListener('keydown', function (event) {
-            var visible = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]:not([hidden])'));
+            var visible = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]'));
             var index = visible.indexOf(option);
             var next = null;
             if (event.key === 'ArrowDown') next = visible[(index + 1) % visible.length];
@@ -4569,18 +5505,11 @@
         });
         modelList.appendChild(modelGroup);
         modelPane.appendChild(modelList);
-        var empty = document.createElement('div');
-        empty.className = 'model-picker-empty';
-        empty.setAttribute('role', 'status');
-        empty.textContent = '没有匹配的模型';
-        empty.hidden = true;
-        modelPane.appendChild(empty);
 
         panel.appendChild(rootPane);
         panel.appendChild(modelPane);
-        // Buttons inside this dialog act without taking focus from its search field. On a phone
-        // that keeps the keyboard from closing and reflowing the option between down and up;
-        // the click still runs, and modelCell/searchClear explicitly focus the field they open.
+        // 指针按在浮层按钮上时不让它抢走对话框焦点。虽然没有搜索输入框了，这仍能避免触屏
+        // pointerdown/pointerup 之间焦点来回切换造成按钮位移、点击落空。
         panel.addEventListener('mousedown', function (event) {
           if (event.button !== 0 || !event.target.closest) return;
           if (event.target.closest('button')) event.preventDefault();
@@ -4647,41 +5576,75 @@
         return userTurn;
       }
 
-      function createModelSwitchStep(message) {
-        var row = document.createElement('div');
-        row.className = 'model-switch-step';
-        row.setAttribute('role', 'note');
-        row.setAttribute('aria-label', message.content);
-        var lineBefore = document.createElement('span');
-        lineBefore.className = 'model-switch-line';
-        lineBefore.setAttribute('aria-hidden', 'true');
-        var label = document.createElement('span');
-        label.className = 'model-switch-label';
-        label.textContent = message.content;
-        var lineAfter = document.createElement('span');
-        lineAfter.className = 'model-switch-line';
-        lineAfter.setAttribute('aria-hidden', 'true');
-        row.appendChild(lineBefore);
-        row.appendChild(label);
-        row.appendChild(lineAfter);
-        return row;
+      function enhanceLazyMedia(root) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('img').forEach(function (image) {
+          if (!image.hasAttribute('loading')) image.loading = 'lazy';
+          if (!image.hasAttribute('decoding')) image.decoding = 'async';
+          image.draggable = false;
+        });
+      }
+
+      function hydrateLazyAssistantBody(body) {
+        if (!body || body.getAttribute('data-lazy-markdown') !== 'pending') return;
+        if (lazyContentObserver) lazyContentObserver.unobserve(body);
+        var hydrate = body._lazyMarkdownHydrator;
+        body.removeAttribute('data-lazy-markdown');
+        body.removeAttribute('aria-busy');
+        body._lazyMarkdownHydrator = null;
+        if (typeof hydrate === 'function') hydrate();
+        enhanceLazyMedia(body);
+        refreshStickyDisclosures();
+      }
+
+      function registerLazyAssistantBody(body, hydrate) {
+        body.setAttribute('data-lazy-markdown', 'pending');
+        body.setAttribute('aria-busy', 'true');
+        body._lazyMarkdownHydrator = hydrate;
+        if (typeof IntersectionObserver !== 'function' || !conversationScroll) {
+          hydrateLazyAssistantBody(body);
+          return;
+        }
+        if (!lazyContentObserver) {
+          lazyContentObserver = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+              if (entry.isIntersecting) hydrateLazyAssistantBody(entry.target);
+            });
+          }, { root: conversationScroll, rootMargin: '720px 0px 720px 0px' });
+        }
+        lazyContentObserver.observe(body);
+      }
+
+      function resetLazyContentObserver() {
+        if (lazyContentObserver) {
+          lazyContentObserver.disconnect();
+          lazyContentObserver = null;
+        }
       }
 
       function renderStoredAssistant(message, conversation) {
         var element = assistantTemplate.cloneNode(true);
         var isError = !!(message.error && typeof message.error.message === 'string');
         var isInterrupted = !isError && message.interrupted === true;
+        var isIntermediate = !isError && message.intermediate === true;
         // stopped 必须独立于 error：停止不弹红框、不进失败统计；它的“已停止”标记只贴在
         // 渲染后的正文末尾，不在 message.content 里，复制和发给模型时都不会带上。
-        element.setAttribute('data-status', isError ? 'error' : (isInterrupted ? 'stopped' : 'done'));
+        element.setAttribute('data-status', isError ? 'error' : ((isInterrupted || message.turnStatus === 'aborted') ? 'stopped' : 'done'));
         element.removeAttribute('aria-busy');
         var body = element.querySelector('.assistant-body');
-        body.innerHTML = assistantMarkdown.renderMarkdown(message.content || '');
-        if (isInterrupted) {
-          var stoppedMarker = document.createElement('span');
-          stoppedMarker.className = 'assistant-stopped';
-          stoppedMarker.textContent = '已停止';
-          body.appendChild(stoppedMarker);
+        if (isIntermediate && !message.content) {
+          body.hidden = true;
+        } else {
+          body.innerHTML = '<div class="lazy-content-placeholder" aria-hidden="true">内容按需加载</div>';
+          registerLazyAssistantBody(body, function () {
+            body.innerHTML = assistantMarkdown.renderMarkdown(message.content || '');
+            if (isInterrupted) {
+              var stoppedMarker = document.createElement('span');
+              stoppedMarker.className = 'assistant-stopped';
+              stoppedMarker.textContent = '已停止';
+              body.appendChild(stoppedMarker);
+            }
+          });
         }
         var modelLabel = element.querySelector('.assistant-model');
         if (modelLabel) modelLabel.textContent = message.model || DEFAULT_AI_MODEL;
@@ -4694,7 +5657,6 @@
           reasoningRow.querySelector('.reasoning-label').textContent =
             '已思考 ' + Math.max(1, Math.round((message.reasoningMs || 0) / 1000)) + ' 秒';
           reasoningBody.hidden = true;
-          reasoningBody.textContent = message.reasoning;
           wireReasoningToggle(reasoningRow, reasoningBody, reasoningState);
         } else {
           reasoningRow.hidden = true;
@@ -4707,18 +5669,88 @@
           element.appendChild(note);
         }
         renderAssistantProcess(element, message, conversation);
+        renderStoredToolCalls(element, message);
         if (isError) appendTurnErrorBox(element, message.error.message);
-        else if (message.syntheticStopped !== true) attachAssistantFooter(element, message, conversation);
+        else if (message.syntheticStopped !== true && !isIntermediate && !(Array.isArray(message.toolCalls) && message.toolCalls.length)) {
+          attachAssistantFooter(element, message, conversation);
+        }
         return element;
       }
 
       function syncTrajectoryConversation(conversation) {
         if (!conversation || trajectoryConversationId === conversation.id) return;
         trajectoryConversationId = conversation.id;
+        trajectoryRenderCount = 0;
         trajectorySearch = '';
         trajectoryCollapsedTurns = Object.create(null);
         trajectorySelectedRowId = null;
         trajectoryInspectorTab = 'overview';
+      }
+
+      function createConversationMessageElement(message, conversation) {
+        if (message.role === 'user') return createUserTurn(message.content, message.time);
+        if (message.role === 'assistant') return renderStoredAssistant(message, conversation);
+        if (message.role === 'question-answer') return createQuestionAnswerBubble(message);
+        return null;
+      }
+
+      function updateThreadLoadEarlierLabel(button) {
+        var remaining = Math.max(0, threadRenderedStart);
+        button.textContent = '加载更早消息（还有 ' + remaining + ' 条）';
+        button.setAttribute('aria-label', '加载更早的聊天消息，还有 ' + remaining + ' 条');
+      }
+
+      function disconnectThreadLoadEarlierObserver() {
+        if (threadLoadObserver) {
+          threadLoadObserver.disconnect();
+          threadLoadObserver = null;
+        }
+      }
+
+      function observeThreadLoadEarlier(button, conversation) {
+        disconnectThreadLoadEarlierObserver();
+        if (!button || typeof IntersectionObserver !== 'function' || !conversationScroll) return;
+        threadLoadObserver = new IntersectionObserver(function (entries) {
+          if (entries.some(function (entry) { return entry.isIntersecting; })) loadEarlierConversationMessages(conversation);
+        }, { root: conversationScroll, rootMargin: '600px 0px 0px 0px' });
+        threadLoadObserver.observe(button);
+      }
+
+      function createThreadLoadEarlierButton(conversation) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'thread-load-earlier';
+        updateThreadLoadEarlierLabel(button);
+        button.addEventListener('click', function () { loadEarlierConversationMessages(conversation); });
+        observeThreadLoadEarlier(button, conversation);
+        return button;
+      }
+
+      function loadEarlierConversationMessages(conversation) {
+        if (!conversation || chat.activeId !== conversation.id || threadRenderedConversationId !== conversation.id || threadRenderedStart <= 0) return;
+        var previousHeight = conversationScroll ? conversationScroll.scrollHeight : 0;
+        var previousTop = conversationScroll ? conversationScroll.scrollTop : 0;
+        var newStart = Math.max(0, threadRenderedStart - AI_MESSAGE_RENDER_BATCH);
+        var fragment = document.createDocumentFragment();
+        for (var index = newStart; index < threadRenderedStart; index++) {
+          var element = createConversationMessageElement(conversation.messages[index], conversation);
+          if (element) fragment.appendChild(element);
+        }
+        var loader = thread.querySelector(':scope > .thread-load-earlier');
+        // 顺序必须是“加载按钮 → 更早消息 → 原先最老消息”；插到 loader 后面，用户滚动位置
+        // 由下面的 scrollHeight 差值补回，旧内容不跳，加载按钮仍留在列表最前。
+        thread.insertBefore(fragment, loader ? loader.nextSibling : thread.firstChild);
+        threadRenderedStart = newStart;
+        if (threadRenderedStart === 0) {
+          if (loader) loader.remove();
+          disconnectThreadLoadEarlierObserver();
+        } else if (loader) {
+          updateThreadLoadEarlierLabel(loader);
+          observeThreadLoadEarlier(loader, conversation);
+        }
+        if (conversationScroll) conversationScroll.scrollTop = previousTop + (conversationScroll.scrollHeight - previousHeight);
+        updateBackToBottomButton();
+        refreshStickyDisclosures();
       }
 
       function renderConversation(conversation) {
@@ -4726,18 +5758,23 @@
         syncTrajectoryConversation(conversation);
         stopActiveSpeech();
         closeUsagePopover(false);
+        resetLazyContentObserver();
+        disconnectThreadLoadEarlierObserver();
         thread.textContent = '';
-        conversation.messages.forEach(function (message) {
-          if (message.role === 'user') thread.appendChild(createUserTurn(message.content, message.time));
-          else if (message.role === 'assistant') thread.appendChild(renderStoredAssistant(message, conversation));
-          else if (message.role === 'model-switch') thread.appendChild(createModelSwitchStep(message));
-        });
+        threadRenderedConversationId = conversation.id;
+        threadRenderedStart = Math.max(0, conversation.messages.length - AI_MESSAGE_RENDER_BATCH);
+        if (threadRenderedStart > 0) thread.appendChild(createThreadLoadEarlierButton(conversation));
+        for (var index = threadRenderedStart; index < conversation.messages.length; index++) {
+          var element = createConversationMessageElement(conversation.messages[index], conversation);
+          if (element) thread.appendChild(element);
+        }
         setView('chat', conversation.title || '新会话');
         updateWorkspaceContext();
         scrollToBottom();
         requestAnimationFrame(scrollToBottom);
         renderComposerStats();
         applyConversationView();
+        refreshStickyDisclosures();
       }
 
       function conversationMatchesSearch(conversation, terms) {
@@ -4745,6 +5782,11 @@
         var haystack = conversation.title + ' ' + getWorkspaceName(conversation.workspaceId) + ' ' + conversation.id;
         for (var i = 0; i < conversation.messages.length; i++) {
           haystack += ' ' + conversation.messages[i].content;
+          if (Array.isArray(conversation.messages[i].contextInjections)) {
+            conversation.messages[i].contextInjections.forEach(function (contextInjection) {
+              haystack += ' ' + contextInjection.sourceKind + ' ' + (contextInjection.summary || '') + ' ' + contextInjection.content;
+            });
+          }
           if (conversation.messages[i].error && conversation.messages[i].error.message) {
             haystack += ' ' + conversation.messages[i].error.message;
           }
@@ -5196,41 +6238,8 @@
             return;
           }
           if (event.type === 'model/selection') {
-            var switchTurn = active;
-            if (!switchTurn) {
-              var nextSwitchTurn = 0;
-              turns.forEach(function (candidateTurn) { if (candidateTurn.turn > nextSwitchTurn) nextSwitchTurn = candidateTurn.turn; });
-              nextSwitchTurn += 1;
-              switchTurn = {
-                turn: nextSwitchTurn, startTime: event.time, endTime: event.time, timed: false,
-                durationMs: null, status: 'completed', model: data.model, reasoningEffort: requestEffort,
-                reasoningMs: 0, rows: [], errorMessage: '', syntheticTurn: true
-              };
-              turns.push(switchTurn);
-              byTurn[nextSwitchTurn] = switchTurn;
-              active = switchTurn;
-            }
-            var selectionFrom = getAiModel(requestModel) || getAiModel(DEFAULT_AI_MODEL);
-            var selectionTo = getAiModel(data.model) || getAiModel(DEFAULT_AI_MODEL);
-            var previousEffortName = getAiEffort(requestEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
-            var nextEffortName = getAiEffort(data.reasoningEffort) || previousEffortName;
-            var modelChanged = requestModel !== data.model;
-            var effortChanged = previousEffortName.id !== nextEffortName.id;
-            if (modelChanged) {
-              addRow(switchTurn, {
-                kind: 'model', tag: '模型', title: '切换模型',
-                preview: trajectoryPreview(selectionFrom.name + '→' + selectionTo.name),
-                detail: '切换模型 ' + selectionFrom.name + '→' + selectionTo.name + '（' + requestModel + ' → ' + data.model + '）',
-                time: event.time, metric: ''
-              }, event);
-            } else if (effortChanged) {
-              addRow(switchTurn, {
-                kind: 'model', tag: '模型', title: '切换思考强度',
-                preview: trajectoryPreview(previousEffortName.name + '→' + nextEffortName.name),
-                detail: '切换思考强度 ' + previousEffortName.name + '→' + nextEffortName.name + '（' + requestModel + '）',
-                time: event.time, metric: ''
-              }, event);
-            }
+            // Selection is durable state, not a process record. The transcript
+            // shows only the DSH context notice that a later request actually sent.
             requestModel = data.model;
             if (getAiEffort(data.reasoningEffort)) requestEffort = data.reasoningEffort;
             return;
@@ -5256,10 +6265,21 @@
             promptSeen = true;
           } else if (event.type === 'user/message') {
             var userText = historyUserText(data);
-            addRow(turn, {
-              kind: 'user', tag: '用户', title: '用户消息', preview: trajectoryPreview(userText),
-              detail: userText, time: data.timeKnown === false ? null : event.time, metric: ''
-            }, event);
+            var messageSourceKind = data.source && typeof data.source.kind === 'string' ? data.source.kind : '';
+            if (messageSourceKind && messageSourceKind !== 'user') {
+              var contextSummary = data.source.form === 'notice' && typeof data.source.summary === 'string'
+                ? data.source.summary : '';
+              addRow(turn, {
+                kind: 'context', tag: '上下文', title: '上下文注入',
+                preview: trajectoryPreview(messageSourceKind + (contextSummary ? ' · ' + contextSummary : (userText ? ' · ' + userText : ''))),
+                detail: userText, time: data.timeKnown === false ? null : event.time, metric: ''
+              }, event);
+            } else {
+              addRow(turn, {
+                kind: 'user', tag: '用户', title: '用户消息', preview: trajectoryPreview(userText),
+                detail: userText, time: data.timeKnown === false ? null : event.time, metric: ''
+              }, event);
+            }
           } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
             var isFinal = event.type === 'assistant/message';
             var usage = isFinal ? data.usage : null;
@@ -5294,8 +6314,11 @@
             }, event);
           } else if (event.type === 'tool/call' || event.type === 'tool/result') {
             var toolIsCall = event.type === 'tool/call';
+            var toolResultMessage = !toolIsCall && isHistoryObject(data.message) ? data.message : null;
             var toolName = String(data.name || data.toolName || data.tool || 'tool');
-            var toolCallId = String(data.callId || data.toolCallId || data.id || ('event-' + event.seq));
+            var toolCallId = String(toolIsCall
+              ? (data.callId || data.toolCallId || data.id || ('event-' + event.seq))
+              : (toolResultMessage ? toolResultMessage.toolCallId : (data.callId || data.toolCallId || data.id || ('event-' + event.seq))));
             var toolKey = turn.turn + ':' + toolCallId;
             var toolInput = data.arguments !== undefined ? data.arguments
               : (data.args !== undefined ? data.args : (data.input !== undefined ? data.input : ''));
@@ -5308,10 +6331,12 @@
                 toolStatus: 'pending', durationMs: null
               }, event);
             } else {
-              var toolOutput = data.content !== undefined ? data.content
-                : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : ''));
-              var toolOutputText = typeof toolOutput === 'string' ? toolOutput : JSON.stringify(toolOutput == null ? '' : toolOutput, null, 2);
               var toolRow = pendingTools[toolKey];
+              if (toolRow) toolName = toolRow.toolName;
+              var toolOutput = toolResultMessage ? historyBlockText(toolResultMessage.content, 'text')
+                : (data.content !== undefined ? data.content
+                  : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : '')));
+              var toolOutputText = typeof toolOutput === 'string' ? toolOutput : JSON.stringify(toolOutput == null ? '' : toolOutput, null, 2);
               var toolEndTime = typeof data.time === 'number' ? data.time : event.time;
               if (!toolRow) {
                 toolRow = addRow(turn, {
@@ -5320,13 +6345,14 @@
                 }, event);
               }
               toolRow.resultText = toolOutputText;
-              toolRow.toolStatus = data.error || data.isError ? 'error' : 'done';
+              var toolIsError = toolResultMessage ? toolResultMessage.isError === true : !!(data.error || data.isError);
+              toolRow.toolStatus = toolIsError ? 'error' : 'done';
               toolRow.status = toolRow.toolStatus;
               toolRow.resultEventTime = toolEndTime;
               toolRow.resultEventSeq = event.seq;
               toolRow.resultEventData = data;
-              toolRow.preview = trajectoryPreview(toolOutputText || data.error || toolRow.title);
-              toolRow.detail = (toolRow.detail ? toolRow.detail + '\n\n' : '') + (toolRow.resultText || String(data.error || ''));
+              toolRow.preview = trajectoryPreview(toolOutputText || (data.error && data.error.code) || toolRow.title);
+              toolRow.detail = (toolRow.detail ? toolRow.detail + '\n\n' : '') + (toolRow.resultText || (data.error && data.error.code) || '');
               var toolDuration = typeof data.durationMs === 'number' ? data.durationMs
                 : (typeof event.time === 'number' && typeof toolRow.eventTime === 'number' ? Math.max(0, event.time - toolRow.eventTime) : null);
               if (toolDuration !== null) toolRow.durationMs = toolDuration;
@@ -5478,8 +6504,8 @@
       }
 
       // JSON 页故意不把 JSON.stringify(raw, null, 2) 塞进 <pre>：日志的对象层级多，
-      // 得能按分支收起来看。整棵树一次建好，点箭头只切 class/hidden、不重画检查器，
-      // 这样收起某支不会把别的分支的展开状态和焦点冲掉。
+      // 得能按分支收起来看。根层默认展开，子对象/数组折叠到首次展开时才创建节点；
+      // 大分支按批追加，点箭头不重画检查器，已展开的分支和焦点不会被冲掉。
       function appendTrajectoryJsonTree(container, rootValue) {
         var tree = document.createElement('div');
         tree.className = 'trajectory-json-tree';
@@ -5576,9 +6602,8 @@
             toggle.setAttribute('aria-label', action);
             toggle.title = action;
           }
-          // 默认全展开。日志一般只有几十个节点，进来能直接读比逐层点开强；
-          // 想先看整体形态就点根节点收起，想留哪一块就只收别的分支。
-          updateToggle(true);
+          // 根层直接展开便于先看事件结构；子对象/数组默认折叠，只在展开时才创建子节点。
+          updateToggle(depth === 0);
           toggle.innerHTML = '<svg class="icon trajectory-json-chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
           row.appendChild(toggle);
           appendKey(row, key);
@@ -5595,16 +6620,41 @@
           children.className = 'trajectory-json-children';
           children.id = groupId;
           children.setAttribute('role', 'group');
-          if (kind === 'array') {
-            for (var index = 0; index < value.length; index++) {
-              var item = value[index] === undefined ? null : value[index];
-              children.appendChild(buildNode(index, item, depth + 1, index === value.length - 1));
+          var built = false;
+          var nextChild = 0;
+          var loadMore = null;
+          function appendChildBatch() {
+            if (loadMore) {
+              loadMore.remove();
+              loadMore = null;
             }
-          } else {
-            for (var keyIndex = 0; keyIndex < childKeys.length; keyIndex++) {
-              var childKey = childKeys[keyIndex];
-              children.appendChild(buildNode(childKey, value[childKey], depth + 1, keyIndex === childKeys.length - 1));
+            var batchEnd = Math.min(count, nextChild + TRAJECTORY_JSON_CHILD_BATCH);
+            while (nextChild < batchEnd) {
+              if (kind === 'array') {
+                var item = value[nextChild] === undefined ? null : value[nextChild];
+                children.appendChild(buildNode(nextChild, item, depth + 1, nextChild === count - 1));
+              } else {
+                var childKey = childKeys[nextChild];
+                children.appendChild(buildNode(childKey, value[childKey], depth + 1, nextChild === count - 1));
+              }
+              nextChild += 1;
             }
+            if (nextChild < count) {
+              var remaining = count - nextChild;
+              loadMore = document.createElement('button');
+              loadMore.type = 'button';
+              loadMore.className = 'trajectory-json-load-more';
+              loadMore.style.paddingLeft = ((depth + 1) * 14 + 16) + 'px';
+              loadMore.textContent = '继续加载剩余 ' + remaining + (kind === 'array' ? ' 项' : ' 个字段');
+              loadMore.setAttribute('aria-label', '继续加载 ' + subject + ' 剩余 ' + remaining + (kind === 'array' ? ' 项' : ' 个字段'));
+              loadMore.addEventListener('click', appendChildBatch);
+              children.appendChild(loadMore);
+            }
+          }
+          function ensureChildrenBuilt() {
+            if (built) return;
+            built = true;
+            appendChildBatch();
           }
           var closing = document.createElement('div');
           closing.className = 'trajectory-json-closing';
@@ -5615,8 +6665,8 @@
           closing.appendChild(closeBracket);
           appendComma(closing, last);
           function setCollapsed(collapsed) {
-            // 不拆子节点，只切 hidden 和 class：再展开时原来的内部折叠状态还在，
-            // 也不用为一次点击重建整棵几百个节点的 DOM。
+            // 折叠只切 hidden/class；首次展开才建子节点，大数组/对象按批追加。
+            if (!collapsed) ensureChildrenBuilt();
             node.classList.toggle('is-collapsed', collapsed);
             children.hidden = collapsed;
             closing.hidden = collapsed;
@@ -5654,6 +6704,7 @@
           node.appendChild(row);
           node.appendChild(children);
           node.appendChild(closing);
+          setCollapsed(depth !== 0);
           return node;
         }
         tree.appendChild(buildNode(null, rootValue, 0, true));
@@ -5775,6 +6826,7 @@
           var body = document.createElement('div');
           body.className = 'trajectory-inspector-markdown assistant-body' + (isReasoning ? ' is-reasoning' : '');
           body.innerHTML = assistantMarkdown.renderMarkdown(text || '');
+          enhanceLazyMedia(body);
           panel.appendChild(body);
         }
         function appendPre(text, extraClass) {
@@ -5961,6 +7013,44 @@
         return { start: start, end: end };
       }
 
+      function disconnectTrajectoryLoadObserver() {
+        if (trajectoryLoadObserver) {
+          trajectoryLoadObserver.disconnect();
+          trajectoryLoadObserver = null;
+        }
+      }
+
+      function observeTrajectoryLoadMore(button, conversation) {
+        disconnectTrajectoryLoadObserver();
+        if (!button || typeof IntersectionObserver !== 'function' || !conversationScroll) return;
+        trajectoryLoadObserver = new IntersectionObserver(function (entries) {
+          if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+          var previousTop = conversationScroll.scrollTop;
+          trajectoryRenderCount += AI_TRAJECTORY_TURN_BATCH;
+          renderTrajectoryView(conversation);
+          conversationScroll.scrollTop = previousTop;
+          updateBackToBottomButton();
+        }, { root: conversationScroll, rootMargin: '0px 0px 240px 0px' });
+        trajectoryLoadObserver.observe(button);
+      }
+
+      function appendTrajectoryLoadMore(conversation, renderedTurns, totalTurns) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'trajectory-load-more';
+        button.textContent = '加载更多轨迹（还有 ' + (totalTurns - renderedTurns) + ' 轮）';
+        button.setAttribute('aria-label', '加载更多轨迹，还有 ' + (totalTurns - renderedTurns) + ' 轮');
+        button.addEventListener('click', function () {
+          var previousTop = conversationScroll ? conversationScroll.scrollTop : 0;
+          trajectoryRenderCount += AI_TRAJECTORY_TURN_BATCH;
+          renderTrajectoryView(conversation);
+          if (conversationScroll) conversationScroll.scrollTop = previousTop;
+          updateBackToBottomButton();
+        });
+        trajectoryView.appendChild(button);
+        observeTrajectoryLoadMore(button, conversation);
+      }
+
       function renderTrajectoryView(conversation) {
         if (!trajectoryView || !conversation) return;
         var activeElement = document.activeElement;
@@ -5987,7 +7077,25 @@
         visible.forEach(function (entry) {
           entry.rows.forEach(function (row) { if (row.countsAsStep === true) visibleStepCount += 1; });
         });
+        var totalVisibleTurns = visible.length;
+        if (trajectoryRenderCount <= 0) {
+          trajectoryRenderCount = Math.min(totalVisibleTurns, AI_TRAJECTORY_TURN_BATCH);
+        }
+        var renderLimit = Math.max(0, Math.min(totalVisibleTurns, trajectoryRenderCount));
+        if (selectedRow) {
+          var selectedEntryIndex = -1;
+          for (var selectedIndex = 0; selectedIndex < visible.length; selectedIndex++) {
+            if (visible[selectedIndex].rows.indexOf(selectedRow) !== -1) { selectedEntryIndex = selectedIndex; break; }
+          }
+          if (selectedEntryIndex >= renderLimit) renderLimit = selectedEntryIndex + 1;
+        }
+        trajectoryRenderCount = renderLimit;
+        var renderedVisible = visible.slice(0, renderLimit);
+        disconnectTrajectoryLoadObserver();
         trajectoryView.textContent = '';
+        var oldInspectorShield = document.querySelector('.trajectory-inspector-shield');
+        if (oldInspectorShield) oldInspectorShield.remove();
+        document.body.classList.remove('trajectory-inspector-open');
 
         function restoreFocus() {
           if (activeInput) {
@@ -6132,13 +7240,13 @@
         timelineTrack.setAttribute('role', 'group');
         timelineTrack.setAttribute('aria-label', '时间线概览');
         var timelineItems = [];
-        visible.forEach(function (entry) {
+        renderedVisible.forEach(function (entry) {
           entry.rows.forEach(function (row) { timelineItems.push({ row: row, turn: entry.turn }); });
         });
         var timelineTotal = Math.max(1, timelineItems.length);
         var rangeStart = Infinity;
         var rangeEnd = -Infinity;
-        visible.forEach(function (entry) {
+        renderedVisible.forEach(function (entry) {
           var rangeTurn = entry.turn;
           if (typeof rangeTurn.startTime === 'number') rangeStart = Math.min(rangeStart, rangeTurn.startTime);
           if (typeof rangeTurn.endTime === 'number') rangeEnd = Math.max(rangeEnd, rangeTurn.endTime);
@@ -6249,7 +7357,7 @@
         var table = document.createElement('table');
         table.className = 'trajectory-table';
         table.setAttribute('aria-label', '轨迹事件表');
-        visible.forEach(function (entry) {
+        renderedVisible.forEach(function (entry) {
           var turn = entry.turn;
           var collapsed = !!trajectoryCollapsedTurns[turn.turn];
           var group = document.createElement('tbody');
@@ -6360,11 +7468,19 @@
         stage.appendChild(ledger);
         if (selectedRow) {
           stage.classList.add('has-inspector');
+          var inspectorShield = document.createElement('div');
+          inspectorShield.className = 'trajectory-inspector-shield';
+          inspectorShield.setAttribute('aria-hidden', 'true');
+          inspectorShield.addEventListener('click', function () { closeTrajectoryInspector(true); });
+          document.body.appendChild(inspectorShield);
+          document.body.classList.add('trajectory-inspector-open');
           stage.appendChild(renderTrajectoryInspector(conversation, allTurns, selectedRow));
         }
         trajectoryView.appendChild(stage);
+        if (renderLimit < totalVisibleTurns) appendTrajectoryLoadMore(conversation, renderLimit, totalVisibleTurns);
         updateTrajectoryCollapseButton();
         restoreFocus();
+        refreshStickyDisclosures();
       }
 
       function syncSessionTabsState() {
@@ -6384,6 +7500,11 @@
         if (!conversation) activeSessionView = 'chat';
         var trajectory = !!conversation && activeSessionView === 'trajectory';
         main.setAttribute('data-conversation-view', trajectory ? 'trajectory' : 'chat');
+        if (!trajectory) {
+          document.body.classList.remove('trajectory-inspector-open');
+          var oldInspectorShield = document.querySelector('.trajectory-inspector-shield');
+          if (oldInspectorShield) oldInspectorShield.remove();
+        }
         if (trajectoryView) trajectoryView.hidden = !trajectory;
         syncSessionTabsState();
         if (trajectory) renderTrajectoryView(conversation);
@@ -6405,10 +7526,13 @@
         closeSessionActionsMenu(false);
         closeWorkspacePicker(false);
         closeConversationMoreMenu(false);
+        // 轨迹从顶部开始读；先归零再渲染，否则分页观察器会拿到聊天页遗留的底部滚动位置，
+        // 在切换后的第一帧就误以为已经滚到底部而多加载一批。
+        if (conversationScroll && view === 'trajectory') conversationScroll.scrollTop = 0;
         applyConversationView();
         if (conversationScroll) {
           if (view === 'trajectory') {
-            conversationScroll.scrollTop = 0;
+            updateBackToBottomButton();
           } else {
             (function (position) {
               requestAnimationFrame(function () {
@@ -6800,6 +7924,8 @@
       function showWelcome() {
         stopActiveSpeech();
         closeConversationMoreMenu(false);
+        resetLazyContentObserver();
+        disconnectThreadLoadEarlierObserver();
         if (thread) thread.textContent = '';
         setView('welcome', '新会话');
         updateWorkspaceContext();
@@ -6808,6 +7934,9 @@
           trajectoryView.hidden = true;
           trajectoryView.textContent = '';
         }
+        document.body.classList.remove('trajectory-inspector-open');
+        var oldInspectorShield = document.querySelector('.trajectory-inspector-shield');
+        if (oldInspectorShield) oldInspectorShield.remove();
         main.setAttribute('data-conversation-view', 'chat');
         syncSessionTabsState();
         renderComposerStats();
@@ -7180,6 +8309,11 @@
           );
           return '**Assistant**\n\n' + assistantText;
         }
+        if (entry.kind === 'context') {
+          var contextHeading = '**上下文注入 · `' + markdownEscapeWrapperTags(entry.sourceKind) + '`';
+          if (entry.summary) contextHeading += ' · ' + markdownEscapeWrapperTags(entry.summary);
+          return contextHeading + '**\n\n' + markdownEscapeWrapperTags(entry.text);
+        }
         var heading = '**Tool: `' + markdownEscapeWrapperTags(entry.name) + '`**';
         var argumentsText = entry.arguments === ''
           ? '(no arguments)'
@@ -7216,6 +8350,7 @@
         }
         function activeTurn() { return current || beginTurn(); }
         function toolCallId(data, event) {
+          if (event.type === 'tool/result' && isHistoryObject(data.message) && typeof data.message.toolCallId === 'string') return data.message.toolCallId;
           return String(data.callId || data.toolCallId || data.id || ('event-' + event.seq));
         }
         function toolName(data) {
@@ -7227,6 +8362,16 @@
           if (event.type === 'turn/end') { current = null; return; }
           if (event.type === 'user/message') {
             var userText = historyUserText(data);
+            var userSourceKind = data.source && typeof data.source.kind === 'string' ? data.source.kind : '';
+            if (userSourceKind && userSourceKind !== 'user') {
+              activeTurn().segments.push({
+                kind: 'context',
+                sourceKind: userSourceKind,
+                summary: data.source && typeof data.source.summary === 'string' ? data.source.summary : '',
+                text: userText
+              });
+              return;
+            }
             if (userText.trim() !== '') activeTurn().segments.push({ kind: 'user', text: userText });
             return;
           }
@@ -7248,8 +8393,10 @@
             return;
           }
           if (event.type === 'tool/result') {
-            var output = data.content !== undefined ? data.content
-              : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : ''));
+            var mdResultMessage = isHistoryObject(data.message) ? data.message : null;
+            var output = mdResultMessage ? historyBlockText(mdResultMessage.content, 'text')
+              : (data.content !== undefined ? data.content
+                : (data.output !== undefined ? data.output : (data.result !== undefined ? data.result : '')));
             var outputText = typeof output === 'string' ? output : JSON.stringify(output == null ? '' : output, null, 2);
             var resultTurn = activeTurn();
             var callId = toolCallId(data, event);
@@ -7260,8 +8407,10 @@
               resultTurn.calls[callId] = toolEntry;
             }
             var reason = typeof data.error === 'string' ? data.error
-              : (data.error && typeof data.error.message === 'string' ? data.error.message : String(data.reason || ''));
-            toolEntry.result = { text: outputText, isError: !!(data.error || data.isError), reason: reason };
+              : (data.error && typeof data.error.message === 'string' ? data.error.message
+                : (data.error && typeof data.error.reason === 'string' ? data.error.reason : String(data.reason || '')));
+            var mdToolError = mdResultMessage ? mdResultMessage.isError === true : !!(data.error || data.isError);
+            toolEntry.result = { text: outputText, isError: mdToolError, reason: reason };
           }
         });
         turns.forEach(function (turn) {
@@ -7636,8 +8785,9 @@
       }
 
       function recordFailedTurn(conversation, turn, errorMessage, errorCode, finishReason, reasoningMs, completedAt, errorSource) {
+        var stepNumber = turn.stepNumber || 1;
         var attemptData = createAssistantHistoryData(
-          turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+          turn.turnNumber, stepNumber, turn.modelId || DEFAULT_AI_MODEL,
           turn.reasoningSeen ? turn.reasoning : '', turn.text,
           {
             attempt: true,
@@ -7646,7 +8796,7 @@
           }
         );
         appendConversationEvent(conversation, 'assistant/attempt', attemptData, completedAt);
-        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, completedAt);
+        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: stepNumber }, completedAt);
         var error = errorFailureRecord(errorSource, errorMessage, errorCode || 'UNKNOWN');
         appendConversationEvent(conversation, 'turn/end', {
           turn: turn.turnNumber,
@@ -7672,11 +8822,12 @@
         if (turn.reasoningSeen) timing.reasoningMs = Math.max(0, reasoningEnd - reasoningStart);
         if (turn.firstDeltaAt !== null) timing.decodeMs = Math.max(0, stoppedAt - turn.firstDeltaAt);
         var hasPartialContent = !!(turn.reasoning || turn.text);
+        var stepNumber = turn.stepNumber || 1;
         if (hasPartialContent) {
           // interrupted 是 surface assistant/message 的标记；aborted 的原因放 turn/end，不在
           // 这里再补一个 finishReason。usage/replayState 只用流里已经收到的那些，拿不到就空着。
           var interruptedData = createAssistantHistoryData(
-            turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+            turn.turnNumber, stepNumber, turn.modelId || DEFAULT_AI_MODEL,
             turn.reasoningSeen ? turn.reasoning : '', turn.text,
             {
               interrupted: true,
@@ -7690,14 +8841,12 @@
           // 什么都没有时不能写一条空的 assistant/message（模型历史会多一条空回复）。
           // DSH 也把这种取消落成 assistant/attempt，它不算已交付内容。
           var stoppedAttempt = createAssistantHistoryData(
-            turn.turnNumber, 1, turn.modelId || DEFAULT_AI_MODEL,
+            turn.turnNumber, stepNumber, turn.modelId || DEFAULT_AI_MODEL,
             '', '', { attempt: true }
           );
           appendConversationEvent(conversation, 'assistant/attempt', stoppedAttempt, stoppedAt);
         }
-        // 目前发送流程一轮只跑一个模型 step，所以所有分支都写 1；将来有工具/多步后
-        // 这里应该跟着当时真正的 step 编号走，不然轨迹会把步骤记错。
-        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, stoppedAt);
+        appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: stepNumber }, stoppedAt);
         appendConversationEvent(conversation, 'turn/end', {
           turn: turn.turnNumber,
           reason: { kind: 'aborted', reason: { kind: 'user' } }
@@ -7758,6 +8907,8 @@
         function callModel(client) {
           if (turn.stopRequested) throw stoppedGenerationError();
           if (!isCurrentTurn(turn)) throw STALE_REQUEST;
+          // 首次请求到首字节之间可能安静几十秒；明确显示仍在等待，不把这段时间做成无反馈的空白。
+          if (retryCount === 0) setTurnRetryStatus(turn, '正在等待模型响应…');
           return client.openAIChatStream(requestMessages, requestOptions, {
             signal: turn.controller ? turn.controller.signal : null,
             onEvent: function (chunk) {
@@ -7767,6 +8918,7 @@
             onReasoningDelta: function (delta) {
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
               if (turn.stopRequested) throw stoppedGenerationError();
+              if (turn.retryStatus && !turn.retryStatus.hidden) setTurnRetryStatus(turn, '');
               var deltaAt = Date.now();
               if (turn.firstDeltaAt === null) turn.firstDeltaAt = deltaAt;
               if (turn.reasoningStartedAt === null) turn.reasoningStartedAt = deltaAt;
@@ -7782,6 +8934,7 @@
             onTextDelta: function (delta) {
               if (!isCurrentTurn(turn)) throw STALE_REQUEST;
               if (turn.stopRequested) throw stoppedGenerationError();
+              if (turn.retryStatus && !turn.retryStatus.hidden) setTurnRetryStatus(turn, '');
               var textAt = Date.now();
               if (turn.firstDeltaAt === null) turn.firstDeltaAt = textAt;
               if (turn.reasoningSeen && turn.reasoningEndedAt === null) turn.reasoningEndedAt = textAt;
@@ -7806,7 +8959,8 @@
               turn.reasoning = message.reasoning_content;
               if (!turn.reasoningBody.hidden) turn.reasoningBody.textContent = turn.reasoning;
             }
-            if (!turn.text.trim()) {
+            var replyToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+            if (!turn.text.trim() && replyToolCalls.length === 0) {
               var emptyError = new Error('模型没有返回正文内容。');
               emptyError.name = 'ModelRequestError';
               emptyError.code = 'EMPTY_RESPONSE';
@@ -7839,7 +8993,7 @@
               appendConversationEvent(conversation, 'llm/retry', {
                 retryId: retryId,
                 turn: turn.turnNumber,
-                step: 1,
+                step: turn.stepNumber || 1,
                 provider: AI_PROVIDER,
                 mode: 'normal',
                 policyKey: 'normal',
@@ -7858,7 +9012,7 @@
               appendConversationEvent(conversation, 'llm/retry-started', {
                 retryId: retryId,
                 turn: turn.turnNumber,
-                step: 1,
+                step: turn.stepNumber || 1,
                 retry: retryCount
               }, Date.now());
               saveHistoryState();
@@ -7868,9 +9022,168 @@
           }
         }
 
-        aiClientPromise.then(function (client) {
-          return runModelRequest(client);
+        function clientToolCalls(result) {
+          var choice = result && result.choices && result.choices[0];
+          var raw = choice && choice.message && Array.isArray(choice.message.tool_calls) ? choice.message.tool_calls : [];
+          return raw.map(function (item) {
+            var fn = item && item.function ? item.function : {};
+            return {
+              id: typeof item.id === 'string' && item.id ? item.id : newId('call'),
+              name: typeof fn.name === 'string' ? fn.name : '',
+              arguments: typeof fn.arguments === 'string' ? fn.arguments : ''
+            };
+          });
+        }
+
+        function executeLocalTool(call, activeTurn) {
+          if (call.name !== 'ask_user_question') {
+            return Promise.resolve({
+              ok: false,
+              error: { name: 'ToolUnavailableError', code: 'UNKNOWN_TOOL', message: 'tool is not available: ' + call.name }
+            });
+          }
+          var validation = validateAskUserQuestionArguments(call.arguments);
+          if (!validation.ok) return Promise.resolve(validation);
+          return openQuestionCard(validation.questions, activeTurn.controller ? activeTurn.controller.signal : null).then(function (outcome) {
+            if (outcome.ok) return { ok: true, answers: outcome.answers, questions: validation.questions };
+            return outcome;
+          });
+        }
+
+        function persistToolResult(call, outcome, stepNumber, callSeq, time) {
+          var error = outcome.ok ? null : (outcome.error || { name: 'ToolError', code: 'UNKNOWN', message: '工具执行失败。' });
+          var text = outcome.ok ? JSON.stringify({ answers: outcome.answers }) : 'Error: ' + (error.message || 'tool execution failed');
+          var toolMessage = {
+            role: 'tool',
+            source: { kind: 'tool', callId: call.id },
+            toolCallId: call.id,
+            content: [{ type: 'text', text: text }],
+            isError: !outcome.ok,
+            id: newId('msg')
+          };
+          var data = { turn: turn.turnNumber, step: stepNumber, message: toolMessage };
+          if (error) data.error = { name: error.name || 'ToolError', code: error.code || 'UNKNOWN' };
+          var event = appendConversationEvent(conversation, 'tool/result', data, time);
+          event.sourceEventSeqs = [callSeq];
+          call.result = { text: text, isError: !outcome.ok };
+          if (error) call.result.error = { name: data.error.name, code: data.error.code };
+          return { ok: outcome.ok, text: text, error: error };
+        }
+
+        function finishStoppedToolTurn(stoppedAt, stepNumber) {
+          appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: stepNumber }, stoppedAt);
+          appendConversationEvent(conversation, 'turn/end', {
+            turn: turn.turnNumber,
+            reason: { kind: 'aborted', reason: { kind: 'user' } }
+          }, stoppedAt);
+          conversation.updatedAt = stoppedAt;
+          saveHistoryState();
+          if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
+          else renderConversation(conversation);
+          showToast('已停止生成');
+          finishTurn(turn);
+        }
+
+        aiClientPromise.then(async function (client) {
+          while (true) {
+            var result = await runModelRequest(client);
+            if (!isCurrentTurn(turn)) return null;
+            if (turn.stopRequested) throw stoppedGenerationError();
+            setTurnRetryStatus(turn, '');
+            var toolCalls = clientToolCalls(result);
+            if (!toolCalls.length) return result;
+            var toolChoice = result && result.choices && result.choices[0];
+            var toolMessage = toolChoice && toolChoice.message || {};
+            if (typeof toolMessage.content === 'string') turn.text = toolMessage.content;
+            var toolFinishedAt = Date.now();
+            var toolReasoningEnd = turn.reasoningEndedAt === null ? toolFinishedAt : turn.reasoningEndedAt;
+            var toolReasoningStart = turn.reasoningStartedAt === null ? turn.startedAt : turn.reasoningStartedAt;
+            var toolReasoningMs = turn.reasoningSeen ? Math.max(0, toolReasoningEnd - toolReasoningStart) : 0;
+            var toolDecodeMs = turn.firstDeltaAt === null ? 0 : Math.max(0, toolFinishedAt - turn.firstDeltaAt);
+            var toolStep = turn.stepNumber || 1;
+            if (turn.reasoningSeen) {
+              turn.thinking = false;
+              updateReasoningLabel(turn, toolReasoningMs);
+            }
+            renderAssistantBody(turn);
+            turn.body.hidden = !turn.text.trim();
+            var toolUsage = normalizeUsageFromResult(result && result.usage);
+            var toolAssistantData = createAssistantHistoryData(
+              turn.turnNumber, toolStep, turn.modelId || requestConfig.model,
+              turn.reasoningSeen ? turn.reasoning : '', turn.text,
+              {
+                toolCalls: toolCalls,
+                finishReason: toolChoice && toolChoice.finish_reason,
+                replayState: replayStateFromResult(result),
+                timing: {
+                  reasoningMs: turn.reasoningSeen ? toolReasoningMs : undefined,
+                  decodeMs: toolDecodeMs > 0 ? toolDecodeMs : undefined
+                },
+                usage: toolUsage
+              }
+            );
+            appendConversationEvent(conversation, 'assistant/message', toolAssistantData, toolFinishedAt);
+            turn.element.setAttribute('data-status', 'done');
+            turn.element.removeAttribute('aria-busy');
+            var toolDetail = turn.element.querySelector('.assistant-process-detail');
+            var stoppedDuringTools = false;
+            for (var callIndex = 0; callIndex < toolCalls.length; callIndex++) {
+              var call = toolCalls[callIndex];
+              var callEvent = appendConversationEvent(conversation, 'tool/call', {
+                turn: turn.turnNumber,
+                step: toolStep,
+                callId: call.id,
+                name: call.name,
+                arguments: call.arguments
+              }, Date.now());
+              // 等待用户期间也把“模型已调用工具”这一步落盘；即使页面刷新，
+              // 已写入的 assistant/tool-call 记录和问答历史不会丢。
+              saveHistoryState();
+              var toolRow = appendQuestionToolRow(toolDetail, call);
+              var outcome = await executeLocalTool(call, turn);
+              var resultTime = Date.now();
+              persistToolResult(call, outcome, toolStep, callEvent.seq, resultTime);
+              updateQuestionToolRow(toolRow, call);
+              if (turn.stopRequested) {
+                finishStoppedToolTurn(resultTime, toolStep);
+                stoppedDuringTools = true;
+                break;
+              }
+              if (outcome.ok && call.name === 'ask_user_question' && outcome.questions) {
+                var answerBubble = createQuestionAnswerBubble({
+                  questions: outcome.questions,
+                  answers: outcome.answers,
+                  time: resultTime
+                });
+                var stickToBottom = isNearBottom();
+                thread.appendChild(answerBubble);
+                if (stickToBottom) scrollToBottom();
+              }
+              saveHistoryState();
+            }
+            if (stoppedDuringTools) return null;
+            var toolStepEndedAt = Date.now();
+            appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: toolStep }, toolStepEndedAt);
+            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
+            if (toolStep >= AI_MAX_TOOL_STEPS) {
+              var tooManySteps = new Error('工具调用步骤过多，已停止继续执行。');
+              tooManySteps.name = 'ModelRequestError';
+              tooManySteps.code = 'TOOL_STEP_LIMIT';
+              throw tooManySteps;
+            }
+            var systemMessage = requestMessages[0];
+            requestMessages = [systemMessage].concat(buildRequestHistoryFromMessages(conversation.messages));
+            turn = createNextAssistantStep(turn);
+            retryId = newId('retry');
+            retryCount = 0;
+            appendConversationEvent(conversation, 'step/start', {
+              turn: turn.turnNumber,
+              step: turn.stepNumber
+            }, Date.now());
+            saveHistoryState();
+          }
         }).then(function (result) {
+          if (!result) return;
           if (!isCurrentTurn(turn)) return;
           // runModelRequest 已经返回，但 Promise 回调排到之前按钮可能正好被点下。
           // stopRequested 这时已是 true，不能再把流里的半截文本当正常完成写。
@@ -7902,7 +9215,7 @@
           if (hasText) {
             var usage = normalizeUsageFromResult(result && result.usage);
             var assistantData = createAssistantHistoryData(
-              turn.turnNumber, 1, turn.modelId || requestConfig.model,
+              turn.turnNumber, turn.stepNumber || 1, turn.modelId || requestConfig.model,
               turn.reasoningSeen ? turn.reasoning : '', turn.text,
               {
                 finishReason: finish,
@@ -7915,7 +9228,7 @@
               }
             );
             appendConversationEvent(conversation, 'assistant/message', assistantData, completedAt);
-            appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: 1 }, completedAt);
+            appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: turn.stepNumber || 1 }, completedAt);
             appendConversationEvent(conversation, 'turn/end', {
               turn: turn.turnNumber,
               reason: { kind: finish === 'length' || finish === 'max_tokens' ? 'max-tokens' : 'completed' }
@@ -8183,48 +9496,41 @@
         conversation.unread = false;
         conversation.updatedAt = now;
         syncTrajectoryConversation(conversation);
-        if (activeSessionView !== 'chat') {
-          activeSessionView = 'chat';
-          applyConversationView();
-        } else {
-          syncSessionTabsState();
-        }
+        // 发送不是切页操作：在轨迹页发消息后仍留在轨迹页，新写入的事件直接重绘到轨迹里。
+        var stayInTrajectory = activeSessionView === 'trajectory';
+        if (!stayInTrajectory) syncSessionTabsState();
         var turnNumber = nextConversationTurn(conversation);
         var previousPrompt = null;
         conversation.events.forEach(function (event) {
           var prompt = historySystemPrompt(event);
           if (prompt) previousPrompt = prompt;
         });
-        // 只把真实有正文的 assistant 历史交给模型。空停止时合成的 syntheticStopped 只是界面占位，
-        // 不是已发生的历史；只带 reasoning 的停止前缀也没有可回的正文，都不能拿来凑一条 assistant。
-        var priorRequestMessages = conversation.messages.filter(function (message) {
-          return !message.error && (message.role === 'user'
-            || (message.role === 'assistant' && message.syntheticStopped !== true && !!message.content.trim()));
-        }).map(function (message) {
-          return { role: message.role, content: message.content };
-        });
+        // 只把真实有正文的 assistant / 成对工具步骤交给模型；上下文注入保持在所属
+        // assistant 之前，question-answer 气泡只是 UI 投影，不重复发给模型。
+        var priorRequestMessages = buildRequestHistoryFromMessages(conversation.messages);
         var requestConfig = {
           model: getAiModel(aiPreferences.model) ? aiPreferences.model : DEFAULT_AI_MODEL,
           reasoningEffort: getAiEffort(aiPreferences.reasoningEffort) ? aiPreferences.reasoningEffort : DEFAULT_AI_REASONING_EFFORT
         };
+        var systemPrompt = buildAiSystemPrompt(requestConfig.model);
         appendConversationEvent(conversation, 'turn/start', { turn: turnNumber, timed: true }, now);
         appendConversationEvent(conversation, 'step/start', { turn: turnNumber, step: 1 }, now);
         var injectedPrompt = null;
-        if (previousPrompt !== AI_SYSTEM_PROMPT) {
+        if (previousPrompt !== systemPrompt) {
           appendConversationEvent(conversation, 'system/message', {
             turn: turnNumber,
             step: 1,
             message: {
               role: 'system',
-              content: [{ type: 'text', text: AI_SYSTEM_PROMPT }],
+              content: [{ type: 'text', text: systemPrompt }],
               source: {
                 kind: 'system-prompt',
-                sections: [{ name: 'zhibank:system-prompt', state: 'active', order: 0, contentIndex: 0 }]
+                sections: [{ name: AI_SYSTEM_SECTION_NAME, state: 'active', order: 0, contentIndex: 0 }]
               },
               id: newId('msg')
             }
           }, now);
-          injectedPrompt = { text: AI_SYSTEM_PROMPT, update: previousPrompt !== null };
+          injectedPrompt = { text: systemPrompt, update: previousPrompt !== null, summary: AI_SYSTEM_SECTION_NAME };
         }
         var userSource = { kind: 'user', rpcId: newId('rpc') };
         try {
@@ -8245,7 +9551,27 @@
             break;
           }
         }
-        if (!previousHeader || previousHeader.model !== requestConfig.model || previousHeader.reasoningEffort !== requestConfig.reasoningEffort) {
+        var injectedContexts = [];
+        var modelSwitchNotice = buildModelSwitchNotice(previousHeader, {
+          provider: AI_PROVIDER,
+          model: requestConfig.model
+        });
+        if (modelSwitchNotice) {
+          appendConversationEvent(conversation, 'user/message', {
+            role: 'user',
+            content: [{ type: 'text', text: modelSwitchNotice.text }],
+            source: modelSwitchNotice.source,
+            id: newId('msg')
+          }, now);
+          injectedContexts.push({
+            sourceKind: 'model-selection',
+            form: 'notice',
+            summary: modelSwitchNotice.summary,
+            content: modelSwitchNotice.text
+          });
+        }
+        var toolsChanged = JSON.stringify(previousHeader && previousHeader.tools ? previousHeader.tools : []) !== JSON.stringify([ASK_USER_QUESTION_SCHEMA]);
+        if (!previousHeader || previousHeader.model !== requestConfig.model || previousHeader.reasoningEffort !== requestConfig.reasoningEffort || toolsChanged) {
           appendConversationEvent(conversation, 'request/header', {
             header: {
               config: {
@@ -8253,7 +9579,8 @@
                 model: requestConfig.model,
                 maxTokens: AI_MAX_TOKENS,
                 reasoningEffort: requestConfig.reasoningEffort
-              }
+              },
+              tools: [ASK_USER_QUESTION_SCHEMA]
             },
             reason: previousHeader ? 'change' : 'initial'
           }, now);
@@ -8268,9 +9595,10 @@
         chat.generation += 1;
         var turn = createAssistantTurn();
         turn.turnNumber = turnNumber;
+        turn.stepNumber = 1;
         turn.modelId = requestConfig.model;
         turn.element.querySelector('.assistant-model').textContent = requestConfig.model;
-        renderAssistantInjections(turn.element, injectedPrompt);
+        renderAssistantInjections(turn.element, injectedPrompt, injectedContexts);
         thread.appendChild(createUserTurn(text, now));
         thread.appendChild(turn.element);
         chat.busy = true;
@@ -8284,9 +9612,14 @@
         syncSendState();
         scrollToBottom();
         requestAnimationFrame(scrollToBottom);
-        var requestMessages = [{ role: 'system', content: AI_SYSTEM_PROMPT }].concat(priorRequestMessages, [
-          { role: 'user', content: text }
-        ]);
+        if (stayInTrajectory) {
+          trajectoryRenderCount = Number.MAX_SAFE_INTEGER;
+          renderTrajectoryView(conversation);
+          scrollToBottom();
+        }
+        var currentRequestMessages = [{ role: 'user', content: text }];
+        if (modelSwitchNotice) currentRequestMessages.push({ role: 'user', content: modelSwitchNotice.text });
+        var requestMessages = [{ role: 'system', content: systemPrompt }].concat(priorRequestMessages, currentRequestMessages);
         startResponse(requestMessages, turn, conversation, requestConfig);
       });
 
@@ -8343,7 +9676,7 @@
       initConversationWidthControls();
       initAiFontSizeControl();
       initBackToBottomControl();
-      initComposerHeightReservation();
+      initStickyDisclosureHeaders();
 
       async function restoreHistoryFromStorage() {
         var loaded = await loadHistoryStateForBoot();
