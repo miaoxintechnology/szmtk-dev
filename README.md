@@ -10,10 +10,17 @@ style.css                     样式
 app.js                        交互逻辑
 agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v6 session log，可导出 ZIP）
 agent.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
-agent.js                         AI 页面脚本（模型选择、思考滑条、对话、轨迹、偏好、背景动画）
+agent.js                         AI 页面入口与状态编排（对话、轨迹、模型选择、偏好与请求循环）
 image-viewer.css              新版图片查看器样式
 js/
   ai-client.js                AI 代理客户端（ES Module，固定走 OpenAI 兼容格式）
+  ai-background.js            AI 数学背景动画
+  ai-effort-slider.js         DSH 风格思考强度滑条
+  ai-history-core.js          v1–v6 历史归一化、迁移、校验与请求投影
+  ai-question-ui.js           ask_user_question 卡片与问答气泡（对齐 DSH）
+  ai-session-export.js        Markdown / JSONL 导出与 ZIP 归档
+  ai-speech.js                TTS 朗读、PCM/WAV 封装与音频缓存
+  ai-trajectory.js            轨迹数据投影、时间线、表格与五页签检查器
   content.js                  内容加载、CDN 回退、进度统计、IndexedDB + Cache Storage 持久缓存
   image-viewer.js             新版图片查看器（缩放、平移、缩略图）
   markdown.js                 共享 Markdown / KaTeX 渲染器（题库与 AI）
