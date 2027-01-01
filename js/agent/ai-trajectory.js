@@ -70,6 +70,21 @@
       return preview.length > 160 ? preview.slice(0, 160) + '…' : preview;
     }
 
+    function formatTrajectoryToolPreview(name, argsRaw, resultText, status) {
+      var head = String(name || 'tool');
+      var args = String(argsRaw == null ? '' : argsRaw).replace(/\s+/g, ' ').trim();
+      if (args) head += ' · ' + (args.length > 160 ? args.slice(0, 160) + '…' : args);
+      if (status === 'pending') return head;
+      var result = String(resultText == null ? '' : resultText).replace(/\s+/g, ' ').trim();
+      if (!result) result = status === 'error' ? '失败' : '（无输出）';
+      else if (result.length > 160) result = result.slice(0, 160) + '…';
+      return head + ' → ' + result;
+    }
+
+    function trajectoryToolStatusLabel(status) {
+      return status === 'pending' ? '进行中' : (status === 'error' ? '失败' : (status === 'missing' ? '无调用记录' : '已完成'));
+    }
+
     function trajectoryUsageMeta(usage) {
       if (!isHistoryObject(usage)) return '';
       var parts = [];
@@ -185,6 +200,16 @@
           var isFinal = event.type === 'assistant/message';
           var usage = isFinal ? data.usage : null;
           var assistantParts = historyAssistantParts(data);
+          var assistantToolCalls = [];
+          (assistantParts.toolCalls || []).forEach(function (callBlock) {
+            if (!callBlock || typeof callBlock.name !== 'string' || !callBlock.name) return;
+            var blockCallId = typeof callBlock.id === 'string' ? callBlock.id : '';
+            if (!blockCallId) return;
+            var blockArgs = typeof callBlock.arguments === 'string'
+              ? callBlock.arguments
+              : JSON.stringify(callBlock.arguments == null ? {} : callBlock.arguments, null, 2);
+            assistantToolCalls.push({ callId: blockCallId, name: callBlock.name, argsRaw: blockArgs });
+          });
           var assistantTiming = historyTiming(data);
           var reasoningMs = typeof assistantTiming.reasoningMs === 'number' ? assistantTiming.reasoningMs : null;
           var decodeMs = typeof assistantTiming.decodeMs === 'number' ? assistantTiming.decodeMs : null;
@@ -203,16 +228,33 @@
           }
           if (data.interrupted === true) assistantMetric.push('已停止');
           var assistantDuration = decodeMs !== null && decodeMs > 0 ? decodeMs : reasoningMs;
+          var assistantPreviewText = assistantParts.content.trim() ? assistantParts.content : assistantParts.reasoning;
+          if (!String(assistantPreviewText || '').trim() && assistantToolCalls.length) assistantPreviewText = '工具调用';
           addRow(turn, {
             kind: 'assistant', tag: '助手', title: isFinal ? '助手回答' : '助手回答（失败尝试）',
-            preview: trajectoryPreview(assistantParts.content.trim() ? assistantParts.content : assistantParts.reasoning),
+            preview: trajectoryPreview(assistantPreviewText),
             detail: assistantParts.content, reasoning: assistantParts.reasoning, output: assistantParts.content,
+            toolCalls: assistantToolCalls,
             detailMeta: usage ? trajectoryUsageMeta(usage) : '',
             time: event.time, metric: assistantMetric.join(' · '), usage: usage || null,
             reasoningMs: reasoningMs, decodeMs: decodeMs, durationMs: assistantDuration,
             stepNumber: data.step, countsAsStep: true, attempt: !isFinal,
             interrupted: data.interrupted === true
           }, event);
+          // DSH 的助手节点保留本次 message.content 的完整 blocks（含 tool-call）；每个
+          // tool-call 紧跟助手行生成独立工具记录，后续 tool/call、tool/result 只补充该记录。
+          assistantToolCalls.forEach(function (callBlock) {
+            var blockToolKey = turn.turn + ':' + callBlock.callId;
+            if (pendingTools[blockToolKey]) return;
+            pendingTools[blockToolKey] = addRow(turn, {
+              kind: 'tool', tag: '工具', title: '工具调用 · ' + callBlock.name,
+              preview: formatTrajectoryToolPreview(callBlock.name, callBlock.argsRaw, '', 'pending'),
+              detail: callBlock.argsRaw, inputDetail: callBlock.argsRaw, outputDetail: '',
+              resultText: '', time: event.time, metric: '进行中',
+              toolName: callBlock.name, toolCallId: callBlock.callId,
+              toolStatus: 'pending', durationMs: null, countsAsStep: true, fromAssistantBlock: true
+            }, event);
+          });
         } else if (event.type === 'tool/call' || event.type === 'tool/result') {
           var toolIsCall = event.type === 'tool/call';
           var toolResultMessage = !toolIsCall && isHistoryObject(data.message) ? data.message : null;
@@ -225,12 +267,32 @@
             : (data.args !== undefined ? data.args : (data.input !== undefined ? data.input : ''));
           var toolInputText = typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput == null ? {} : toolInput, null, 2);
           if (toolIsCall) {
-            pendingTools[toolKey] = addRow(turn, {
-              kind: 'tool', tag: '工具', title: '工具调用 · ' + toolName,
-              preview: trajectoryPreview(toolInputText || toolName), detail: toolInputText,
-              time: event.time, metric: '进行中', toolName: toolName, toolCallId: toolCallId,
-              toolStatus: 'pending', durationMs: null, countsAsStep: true
-            }, event);
+            var callToolRow = pendingTools[toolKey];
+            if (!callToolRow) {
+              callToolRow = addRow(turn, {
+                kind: 'tool', tag: '工具', title: '工具调用 · ' + toolName,
+                preview: '', detail: toolInputText, inputDetail: toolInputText, outputDetail: '',
+                resultText: '', time: event.time, metric: '进行中', toolName: toolName, toolCallId: toolCallId,
+                toolStatus: 'pending', durationMs: null, countsAsStep: true
+              }, event);
+            }
+            pendingTools[toolKey] = callToolRow;
+            callToolRow.title = '工具调用 · ' + toolName;
+            callToolRow.time = event.time;
+            callToolRow.eventType = 'tool/call';
+            callToolRow.eventSeq = event.seq;
+            callToolRow.eventTime = event.time;
+            callToolRow.eventData = data || {};
+            callToolRow.toolName = toolName;
+            callToolRow.toolCallId = toolCallId;
+            callToolRow.inputDetail = toolInputText;
+            callToolRow.outputDetail = callToolRow.outputDetail || '';
+            callToolRow.resultText = callToolRow.resultText || '';
+            callToolRow.detail = [toolInputText, callToolRow.resultText || callToolRow.toolErrorText].filter(function (part) { return !!part; }).join('\n\n');
+            callToolRow.toolStatus = 'pending';
+            callToolRow.metric = '进行中';
+            callToolRow.countsAsStep = true;
+            callToolRow.preview = formatTrajectoryToolPreview(toolName, toolInputText, '', 'pending');
           } else {
             var toolRow = pendingTools[toolKey];
             if (toolRow) toolName = toolRow.toolName;
@@ -241,19 +303,33 @@
             var toolEndTime = typeof data.time === 'number' ? data.time : event.time;
             if (!toolRow) {
               toolRow = addRow(turn, {
-                kind: 'tool', tag: '工具', title: '工具结果 · ' + toolName,
-                preview: '', detail: '', time: event.time, metric: '', toolName: toolName, toolCallId: toolCallId
+                kind: 'tool', tag: '工具', title: '工具调用 · ' + toolName,
+                preview: '', detail: '', inputDetail: '', outputDetail: '',
+                time: event.time, metric: '', toolName: toolName, toolCallId: toolCallId
               }, event);
             }
             toolRow.resultText = toolOutputText;
             var toolIsError = toolResultMessage ? toolResultMessage.isError === true : !!(data.error || data.isError);
+            var toolErrorText = '';
+            if (toolIsError) {
+              var toolError = data.error || (toolResultMessage && toolResultMessage.error) || {};
+              var toolErrorParts = [];
+              if (toolError.name) toolErrorParts.push(String(toolError.name));
+              if (toolError.code) toolErrorParts.push(String(toolError.code));
+              toolErrorText = toolErrorParts.join(' · ') || 'error';
+              toolRow.toolErrorName = toolError.name ? String(toolError.name) : '';
+              toolRow.toolErrorCode = toolError.code ? String(toolError.code) : '';
+              toolRow.toolErrorText = toolErrorText;
+            }
             toolRow.toolStatus = toolIsError ? 'error' : 'done';
             toolRow.status = toolRow.toolStatus;
             toolRow.resultEventTime = toolEndTime;
             toolRow.resultEventSeq = event.seq;
             toolRow.resultEventData = data;
-            toolRow.preview = trajectoryPreview(toolOutputText || (data.error && data.error.code) || toolRow.title);
-            toolRow.detail = (toolRow.detail ? toolRow.detail + '\n\n' : '') + (toolRow.resultText || (data.error && data.error.code) || '');
+            toolRow.inputDetail = toolRow.inputDetail || '';
+            toolRow.outputDetail = toolOutputText;
+            toolRow.preview = formatTrajectoryToolPreview(toolName, toolRow.inputDetail, toolOutputText || toolErrorText, toolRow.toolStatus);
+            toolRow.detail = [toolRow.inputDetail, toolOutputText || toolErrorText].filter(function (part) { return !!part; }).join('\n\n');
             var toolDuration = typeof data.durationMs === 'number' ? data.durationMs
               : (typeof event.time === 'number' && typeof toolRow.eventTime === 'number' ? Math.max(0, event.time - toolRow.eventTime) : null);
             if (toolDuration !== null) toolRow.durationMs = toolDuration;
@@ -284,11 +360,19 @@
         // 工具结果合并回所属 tool/call 行，不重复计步；助手的失败尝试仍是独立记录。
         var displayStep = 0;
         turn.rows.forEach(function (row) {
-          if (row.countsAsStep !== true) return;
+        if (row.countsAsStep !== true) return;
           displayStep += 1;
           row.stepNumber = displayStep;
         });
         turn.stepCount = displayStep;
+        turn.rows.forEach(function (row) {
+          if (row.kind !== 'assistant' || !Array.isArray(row.toolCalls)) return;
+          row.toolCalls.forEach(function (callBlock) {
+            var linkedTool = pendingTools[turn.turn + ':' + callBlock.callId];
+            callBlock.toolRowId = linkedTool ? linkedTool.id : null;
+            callBlock.toolStatus = linkedTool ? linkedTool.toolStatus : 'missing';
+          });
+        });
       });
       turns.statusLabel = statusLabel;
       return turns;
@@ -296,7 +380,10 @@
 
     function trajectoryRowMatches(row, query) {
       if (!query) return true;
-      return [row.tag, row.title, row.preview, row.detail, row.reasoning || '', row.metric, row.detailMeta || ''].join(' ').toLowerCase().indexOf(query) >= 0;
+      var searchable = [row.tag, row.title, row.preview, row.detail, row.reasoning || '', row.metric, row.detailMeta || ''];
+      searchable.push(row.errorCode || '', row.toolErrorCode || '', row.toolErrorName || '', row.toolCallId || '', row.toolName || '');
+      (row.toolCalls || []).forEach(function (callBlock) { searchable.push(callBlock.name, callBlock.argsRaw); });
+      return searchable.join(' ').toLowerCase().indexOf(query) >= 0;
     }
 
     function updateTrajectoryCollapseButton() {
@@ -349,6 +436,16 @@
       state.selectedRowId = state.selectedRowId === rowId ? null : rowId;
       state.inspectorTab = 'overview';
       renderTrajectoryView(conversation);
+    }
+
+    function openTrajectoryToolCall(rowId) {
+      var conversation = getActiveConversation();
+      if (!conversation || !rowId) return;
+      state.selectedRowId = rowId;
+      state.inspectorTab = 'overview';
+      renderTrajectoryView(conversation);
+      var target = findTrajectoryRowButton(rowId);
+      if (target) target.focus({ preventScroll: true });
     }
 
     function setTrajectoryInspectorTab(tab) {
@@ -756,10 +853,47 @@
           appendMarkdown(selectedRow.output, false);
           hasContent = true;
         }
+        if (appendAssistantToolCalls(prefix)) hasContent = true;
         if (!hasContent) {
           appendSectionLabel(prefix);
           appendPre('（无内容）');
         }
+      }
+      function appendAssistantToolCalls(prefix) {
+        var calls = Array.isArray(selectedRow.toolCalls) ? selectedRow.toolCalls : [];
+        if (!calls.length) return false;
+        appendSectionLabel(prefix + ' · 工具调用（' + calls.length + '）');
+        var list = document.createElement('div');
+        list.className = 'trajectory-assistant-tool-calls';
+        calls.forEach(function (callBlock) {
+          var button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'trajectory-assistant-tool-call';
+          button.setAttribute('data-trajectory-open-call', callBlock.callId || '');
+          if (callBlock.toolRowId) button.setAttribute('data-trajectory-tool-row-id', callBlock.toolRowId);
+          button.setAttribute('aria-label', '打开工具调用 ' + (callBlock.name || 'tool') + ' 的记录');
+          button.title = '打开工具调用记录';
+          var name = document.createElement('span');
+          name.className = 'trajectory-assistant-tool-call-name';
+          name.textContent = callBlock.name || 'tool';
+          var args = document.createElement('span');
+          args.className = 'trajectory-assistant-tool-call-args';
+          args.textContent = callBlock.argsRaw || '（无参数）';
+          var status = document.createElement('span');
+          status.className = 'trajectory-assistant-tool-call-status is-' + (callBlock.toolStatus || 'missing');
+          status.textContent = trajectoryToolStatusLabel(callBlock.toolStatus);
+          button.appendChild(name);
+          button.appendChild(args);
+          button.appendChild(status);
+          if (callBlock.toolRowId) {
+            button.addEventListener('click', function () { openTrajectoryToolCall(callBlock.toolRowId); });
+          } else {
+            button.disabled = true;
+          }
+          list.appendChild(button);
+        });
+        panel.appendChild(list);
+        return true;
       }
       function appendAssistantRawText() {
         // “原始”直接拿落盘 message.content 的块数组，不拿 selectedRow.reasoning/output 拼。
@@ -769,11 +903,20 @@
         var hasContent = false;
         if (Array.isArray(blocks)) {
           blocks.forEach(function (block) {
-            if (!block || (block.type !== 'reasoning' && block.type !== 'text')
-              || typeof block.text !== 'string' || !block.text) return;
-            appendSectionLabel('未渲染纯文本 · ' + (block.type === 'reasoning' ? '思考' : '输出'));
-            appendPre(block.text, 'trajectory-inspector-raw-text');
-            hasContent = true;
+            if (!block) return;
+            if ((block.type === 'reasoning' || block.type === 'text') && typeof block.text === 'string' && block.text) {
+              appendSectionLabel('未渲染纯文本 · ' + (block.type === 'reasoning' ? '思考' : '输出'));
+              appendPre(block.text, 'trajectory-inspector-raw-text');
+              hasContent = true;
+            } else if (block.type === 'tool-call') {
+              appendSectionLabel('未渲染纯文本 · 工具调用 · ' + String(block.name || 'tool'));
+              appendPre(
+                '工具：' + String(block.name || '') + '\n调用 ID：' + String(block.id || '') +
+                '\n参数：\n' + String(block.arguments == null ? '' : block.arguments),
+                'trajectory-inspector-raw-text'
+              );
+              hasContent = true;
+            }
           });
         }
         if (!hasContent && selectedRow.reasoning) {
@@ -786,10 +929,46 @@
           appendPre(selectedRow.output, 'trajectory-inspector-raw-text');
           hasContent = true;
         }
+        if (!hasContent && Array.isArray(selectedRow.toolCalls)) {
+          selectedRow.toolCalls.forEach(function (callBlock) {
+            appendSectionLabel('未渲染纯文本 · 工具调用 · ' + String(callBlock.name || 'tool'));
+            appendPre(
+              '工具：' + String(callBlock.name || '') + '\n调用 ID：' + String(callBlock.callId || '') +
+              '\n参数：\n' + String(callBlock.argsRaw == null ? '' : callBlock.argsRaw),
+              'trajectory-inspector-raw-text'
+            );
+            hasContent = true;
+          });
+        }
         if (!hasContent) {
           appendSectionLabel('未渲染纯文本');
           appendPre('（无内容）', 'trajectory-inspector-raw-text');
         }
+      }
+      function toolResultDisplay(row) {
+        if (row.toolStatus === 'pending') return '工具尚未返回结果。';
+        var text = row.outputDetail || row.resultText || '';
+        if (text) return text;
+        if (row.toolErrorText) return row.toolErrorText;
+        return row.toolStatus === 'error' ? '工具执行失败。' : '（无输出）';
+      }
+      function appendToolContent(prefix) {
+        appendSectionLabel(prefix + ' · 输入（参数）');
+        appendPre(selectedRow.inputDetail || '（空参数）');
+        appendSectionLabel(prefix + ' · 结果');
+        appendPre(toolResultDisplay(selectedRow));
+        if (selectedRow.toolErrorCode) {
+          var errorNote = document.createElement('p');
+          errorNote.className = 'trajectory-inspector-note trajectory-tool-error';
+          errorNote.textContent = '错误：' + [selectedRow.toolErrorName, selectedRow.toolErrorCode].filter(Boolean).join(' · ');
+          panel.appendChild(errorNote);
+        }
+      }
+      function appendToolRawText() {
+        appendSectionLabel('未渲染纯文本 · 输入（参数）');
+        appendPre(selectedRow.inputDetail || '（空参数）', 'trajectory-inspector-raw-text');
+        appendSectionLabel('未渲染纯文本 · 结果');
+        appendPre(toolResultDisplay(selectedRow), 'trajectory-inspector-raw-text');
       }
 
       if (selectedTab === 'overview') {
@@ -800,11 +979,12 @@
         if (selectedRow.kind === 'tool') {
           appendTrajectoryFact(facts, '工具', selectedRow.toolName);
           appendTrajectoryFact(facts, '调用 ID', selectedRow.toolCallId);
-          appendTrajectoryFact(facts, '工具状态', selectedRow.toolStatus === 'pending' ? '进行中' : (selectedRow.toolStatus === 'error' ? '失败' : '已完成'));
+          appendTrajectoryFact(facts, '工具状态', trajectoryToolStatusLabel(selectedRow.toolStatus));
         }
         if (selectedRow.interrupted) appendTrajectoryFact(facts, '状态', '已停止');
-        if (selectedRow.errorCode) appendTrajectoryFact(facts, '错误代码', selectedRow.errorCode);
+        if (selectedRow.errorCode || selectedRow.toolErrorCode) appendTrajectoryFact(facts, '错误代码', selectedRow.errorCode || selectedRow.toolErrorCode);
         if (selectedRow.kind === 'assistant') {
+          if (Array.isArray(selectedRow.toolCalls) && selectedRow.toolCalls.length) appendTrajectoryFact(facts, '工具调用', selectedRow.toolCalls.length + ' 次');
           if (typeof selectedRow.reasoningMs === 'number') appendTrajectoryFact(facts, '思考耗时', formatTrajectoryDuration(selectedRow.reasoningMs));
           if (typeof selectedRow.decodeMs === 'number' && selectedRow.decodeMs > 0) appendTrajectoryFact(facts, '生成总耗时', formatTrajectoryDuration(selectedRow.decodeMs));
         } else if (typeof selectedRow.durationMs === 'number') {
@@ -825,12 +1005,14 @@
         inspector.appendChild(panel);
         if (facts.childNodes.length) panel.appendChild(facts);
         if (selectedRow.kind === 'assistant') appendAssistantContent('内容预览 · 渲染显示');
+        else if (selectedRow.kind === 'tool') appendToolContent('内容预览');
         else {
           appendSectionLabel('内容预览');
           appendPre(selectedRow.detail || '（无内容）');
         }
       } else if (selectedTab === 'content') {
         if (selectedRow.kind === 'assistant') appendAssistantContent('完整内容 · 渲染显示');
+        else if (selectedRow.kind === 'tool') appendToolContent('完整内容');
         else {
           appendSectionLabel('完整原文');
           var exactText = selectedRow.detail || '（无内容）';
@@ -877,6 +1059,7 @@
         inspector.appendChild(panel);
       } else if (selectedTab === 'raw') {
         if (selectedRow.kind === 'assistant') appendAssistantRawText();
+        else if (selectedRow.kind === 'tool') appendToolRawText();
         else {
           // 非 assistant 没有 Markdown 与纯文本两份表示；detail 本来就是原文，同样用
           // pre.textContent 放，不能因为切到“原始”又跑去把内容当 Markdown 渲染。

@@ -3493,6 +3493,37 @@ body {
     .trajectory-inspector-markdown.is-reasoning { font-size: 12px; line-height: 1.7; color: var(--text-2); }
     .trajectory-inspector-markdown.is-reasoning h1, .trajectory-inspector-markdown.is-reasoning h2, .trajectory-inspector-markdown.is-reasoning h3,
     .trajectory-inspector-markdown.is-reasoning h4, .trajectory-inspector-markdown.is-reasoning h5, .trajectory-inspector-markdown.is-reasoning h6 { margin: .65em 0 .3em; font-size: inherit; line-height: 1.65; }
+    /* DSH 式助手记录工具调用：思考/输出之后列出同一 message.content 内的 tool-call，
+       点击工具名或参数按钮会选中并定位到紧跟其后的独立工具记录。 */
+    .trajectory-assistant-tool-calls { display: flex; flex-direction: column; gap: 5px; margin: 0 0 10px; }
+    .trajectory-assistant-tool-call {
+      box-sizing: border-box;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 3px 8px;
+      width: 100%;
+      margin: 0;
+      padding: 7px 9px;
+      border: .5px solid var(--line);
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--surface-soft) 58%, transparent);
+      color: var(--text-2);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .trajectory-assistant-tool-call:hover { border-color: color-mix(in srgb, var(--blue) 28%, var(--line)); background: var(--hover); color: var(--text); }
+    .trajectory-assistant-tool-call:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+    .trajectory-assistant-tool-call:disabled { opacity: .62; cursor: default; }
+    .trajectory-assistant-tool-call-name { flex: none; color: var(--text); font: 600 11.5px/17px var(--ds-font-family-code); overflow-wrap: anywhere; }
+    .trajectory-assistant-tool-call-args { flex: 1 1 140px; min-width: 0; color: var(--text-3); font: 11px/17px var(--ds-font-family-code); overflow-wrap: anywhere; white-space: pre-wrap; }
+    .trajectory-assistant-tool-call-status { flex: none; margin-left: auto; padding: 1px 5px; border-radius: 5px; background: var(--hover); color: var(--text-3); font-size: 10px; line-height: 15px; white-space: nowrap; }
+    .trajectory-assistant-tool-call-status.is-error { color: #b42318; background: var(--warn-soft); }
+    .trajectory-assistant-tool-call-status.is-done { color: #197551; background: rgba(38, 167, 112, .12); }
+    html[data-theme="dark"] .trajectory-assistant-tool-call-status.is-error { color: #ffaaa1; }
+    html[data-theme="dark"] .trajectory-assistant-tool-call-status.is-done { color: #86d9b2; }
+    .trajectory-tool-error { margin-top: 7px; color: var(--warn); }
     .trajectory-inspector-empty { color: var(--text-3); font-size: 12px; line-height: 1.75; }
     .trajectory-inspector-empty strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 13px; font-weight: 600; }
     .trajectory-inspector-empty p { margin: 0; }
