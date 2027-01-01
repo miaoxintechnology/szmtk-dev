@@ -8,6 +8,7 @@
     var state = {
       conversationId: null,
       renderCount: 0,
+      lastRenderedTurnCount: 0,
       search: '',
       collapsedTurns: Object.create(null),
       selectedRowId: null,
@@ -49,6 +50,7 @@
       if (!conversation || state.conversationId === conversation.id) return;
       state.conversationId = conversation.id;
       state.renderCount = 0;
+      state.lastRenderedTurnCount = 0;
       state.search = '';
       state.collapsedTurns = Object.create(null);
       state.selectedRowId = null;
@@ -227,7 +229,7 @@
               kind: 'tool', tag: '工具', title: '工具调用 · ' + toolName,
               preview: trajectoryPreview(toolInputText || toolName), detail: toolInputText,
               time: event.time, metric: '进行中', toolName: toolName, toolCallId: toolCallId,
-              toolStatus: 'pending', durationMs: null
+              toolStatus: 'pending', durationMs: null, countsAsStep: true
             }, event);
           } else {
             var toolRow = pendingTools[toolKey];
@@ -278,7 +280,15 @@
       turns.forEach(function (turn) {
         if (!getAiModel(turn.model)) turn.model = DEFAULT_AI_MODEL;
         if (!getAiEffort(turn.reasoningEffort)) turn.reasoningEffort = DEFAULT_AI_REASONING_EFFORT;
-        turn.stepCount = turn.rows.filter(function (row) { return row.countsAsStep === true; }).length;
+        // 轨迹中的“步”按实际动作计数：一次模型输出行 + 每次工具调用行都各占一步。
+        // 工具结果合并回所属 tool/call 行，不重复计步；助手的失败尝试仍是独立记录。
+        var displayStep = 0;
+        turn.rows.forEach(function (row) {
+          if (row.countsAsStep !== true) return;
+          displayStep += 1;
+          row.stepNumber = displayStep;
+        });
+        turn.stepCount = displayStep;
       });
       turns.statusLabel = statusLabel;
       return turns;
@@ -919,34 +929,37 @@
       }
     }
 
+    function loadEarlierTrajectoryPage(conversation) {
+      if (!conversation || !conversationScroll) return;
+      var previousHeight = conversationScroll.scrollHeight;
+      var previousTop = conversationScroll.scrollTop;
+      state.renderCount += AI_TRAJECTORY_TURN_BATCH;
+      renderTrajectoryView(conversation);
+      // 更早的轮次插在原内容上方：用新增高度补偿 scrollTop，保持用户正在看的记录不跳动。
+      conversationScroll.scrollTop = previousTop + Math.max(0, conversationScroll.scrollHeight - previousHeight);
+      updateBackToBottomButton();
+    }
+
     function observeTrajectoryLoadMore(button, conversation) {
       disconnectTrajectoryLoadObserver();
       if (!button || typeof IntersectionObserver !== 'function' || !conversationScroll) return;
       state.loadObserver = new IntersectionObserver(function (entries) {
         if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
-        var previousTop = conversationScroll.scrollTop;
-        state.renderCount += AI_TRAJECTORY_TURN_BATCH;
-        renderTrajectoryView(conversation);
-        conversationScroll.scrollTop = previousTop;
-        updateBackToBottomButton();
-      }, { root: conversationScroll, rootMargin: '0px 0px 240px 0px' });
+        loadEarlierTrajectoryPage(conversation);
+      }, { root: conversationScroll, rootMargin: '240px 0px 0px 0px' });
       state.loadObserver.observe(button);
     }
 
     function appendTrajectoryLoadMore(conversation, renderedTurns, totalTurns) {
+      var remaining = Math.max(0, totalTurns - renderedTurns);
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'trajectory-load-more';
-      button.textContent = '加载更多轨迹（还有 ' + (totalTurns - renderedTurns) + ' 轮）';
-      button.setAttribute('aria-label', '加载更多轨迹，还有 ' + (totalTurns - renderedTurns) + ' 轮');
-      button.addEventListener('click', function () {
-        var previousTop = conversationScroll ? conversationScroll.scrollTop : 0;
-        state.renderCount += AI_TRAJECTORY_TURN_BATCH;
-        renderTrajectoryView(conversation);
-        if (conversationScroll) conversationScroll.scrollTop = previousTop;
-        updateBackToBottomButton();
-      });
-      trajectoryView.appendChild(button);
+      button.textContent = '加载更早轨迹（还有 ' + remaining + ' 轮）';
+      button.setAttribute('aria-label', '加载更早轨迹，还有 ' + remaining + ' 轮');
+      button.addEventListener('click', function () { loadEarlierTrajectoryPage(conversation); });
+      // 历史从底部（最新一轮）开始展示；未加载的更早轮次只放在列表最前面的加载行。
+      trajectoryView.insertBefore(button, trajectoryView.children[1] || null);
       observeTrajectoryLoadMore(button, conversation);
     }
 
@@ -958,6 +971,13 @@
       var restoreToken = activeElement && activeElement.getAttribute ? activeElement.getAttribute('data-trajectory-focus-restore') : null;
       var query = state.search.trim().toLowerCase();
       var allTurns = buildTrajectoryTurns(conversation);
+      var totalTurns = allTurns.length;
+      // 已经渲染的尾部窗口不能因为新来一轮就把窗口顶端挤掉：新增轮次时同步扩大
+      // 已加载窗口，保留原来的前缀，只从底部追加新记录。
+      if (state.lastRenderedTurnCount > 0 && totalTurns > state.lastRenderedTurnCount && state.renderCount > 0) {
+        state.renderCount += totalTurns - state.lastRenderedTurnCount;
+      }
+      state.lastRenderedTurnCount = totalTurns;
       var visible = [];
       var selectedRow = null;
       allTurns.forEach(function (turn) {
@@ -986,10 +1006,17 @@
         for (var selectedIndex = 0; selectedIndex < visible.length; selectedIndex++) {
           if (visible[selectedIndex].rows.indexOf(selectedRow) !== -1) { selectedEntryIndex = selectedIndex; break; }
         }
-        if (selectedEntryIndex >= renderLimit) renderLimit = selectedEntryIndex + 1;
+        // 尾部分页按“离末尾多少轮”计数；选中的旧记录必须包含在窗口内，
+        // 所以要覆盖从选中轮次到末尾的整段，而不是截到选中索引为止。
+        var selectedTailCount = selectedEntryIndex >= 0 ? totalVisibleTurns - selectedEntryIndex : 0;
+        if (selectedTailCount > renderLimit) state.renderCount = selectedTailCount;
       }
-      state.renderCount = renderLimit;
-      var renderedVisible = visible.slice(0, renderLimit);
+      renderLimit = Math.max(0, Math.min(totalVisibleTurns, state.renderCount));
+      // 一旦包含最早一轮（含短会话首页即全量），以后新增轮次也一直保持全量尾部跟随。
+      // 搜索结果临时全量不改变完整列表的加载量，清空搜索仍按原来的尾部分页窗口。
+      if (!query && renderLimit >= totalVisibleTurns && totalVisibleTurns > 0) state.renderCount = Number.MAX_SAFE_INTEGER;
+      var renderStart = Math.max(0, totalVisibleTurns - renderLimit);
+      var renderedVisible = visible.slice(renderStart);
       disconnectTrajectoryLoadObserver();
       trajectoryView.textContent = '';
       var oldInspectorShield = document.querySelector('.trajectory-inspector-shield');

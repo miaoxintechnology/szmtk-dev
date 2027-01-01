@@ -215,7 +215,11 @@
           stats.turns += 1;
         }
       });
-      stats.steps = (conversation.events || []).filter(function (event) { return event.type === 'step/start'; }).length;
+      // 步数统计与轨迹口径一致：模型 step 之外，每次工具调用也计一步；
+      // tool/result 与 tool/call 合并为同一条工具记录，不再重复计步。
+      stats.steps = (conversation.events || []).filter(function (event) {
+        return event.type === 'step/start' || event.type === 'tool/call';
+      }).length;
       (conversation.messages || []).forEach(function (message) {
         if (message.role !== 'assistant') return;
         if (!message.error && message.usage) {

@@ -35,7 +35,6 @@
     var conversationMoreBtn = env.conversationMoreBtn;
     var conversationMoreMenu = env.conversationMoreMenu;
     var conversationScroll = env.conversationScroll;
-    var conversations = env.conversations;
     var createAssistantHistoryData = env.createAssistantHistoryData;
     var deriveMessagesFromEvents = env.deriveMessagesFromEvents;
     var disconnectThreadLoadEarlierObserver = env.disconnectThreadLoadEarlierObserver;
@@ -176,7 +175,7 @@
       var group = trigger.closest('.workspace-group');
       if (group) group.classList.add('menu-open');
       workspaceActionsMenu.setAttribute('aria-label', '工作区“' + workspace.name + '”的操作');
-      var hasUnarchived = conversations.some(function (conversation) {
+      var hasUnarchived = env.getConversations().some(function (conversation) {
         return conversation.workspaceId === workspaceId && !conversation.archived;
       });
       var archiveAllButton = workspaceActionsMenu.querySelector('[data-workspace-action="archive-all"]');
@@ -411,7 +410,13 @@
       }
       if (trajectoryView) trajectoryView.hidden = !trajectory;
       syncSessionTabsState();
-      if (trajectory) renderTrajectoryView(conversation);
+      if (trajectory) {
+        renderTrajectoryView(conversation);
+        // 轨迹只渲染尾部批次，进入/恢复轨迹后必须以底部为初始锚点；
+        // 更早的轮次通过在顶部加载行向上分页，不再默认展示最早一轮。
+        scrollToBottom();
+        window.requestAnimationFrame(scrollToBottom);
+      }
       updateBackToBottomButton();
     }
 
@@ -430,9 +435,6 @@
       closeSessionActionsMenu(false);
       closeWorkspacePicker(false);
       closeConversationMoreMenu(false);
-      // 轨迹从顶部开始读；先归零再渲染，否则分页观察器会拿到聊天页遗留的底部滚动位置，
-      // 在切换后的第一帧就误以为已经滚到底部而多加载一批。
-      if (conversationScroll && view === 'trajectory') conversationScroll.scrollTop = 0;
       applyConversationView();
       if (conversationScroll) {
         if (view === 'trajectory') {
@@ -695,7 +697,7 @@
       sessionList.textContent = '';
       var terms = env.getSearchOpen() ? env.getSearchQuery().trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
       var archivedFilter = viewOptions.archivedFilter;
-      var visibleConversations = conversations.filter(function (conversation) {
+      var visibleConversations = env.getConversations().filter(function (conversation) {
         return matchesArchivedFilter(conversation, archivedFilter);
       });
       var matched = visibleConversations.filter(function (conversation) {
@@ -850,8 +852,8 @@
     function openConversation(id) {
       if (blockWhileBusy()) return;
       var conversation = null;
-      for (var i = 0; i < conversations.length; i++) {
-        if (conversations[i].id === id) { conversation = conversations[i]; break; }
+      for (var i = 0; i < env.getConversations().length; i++) {
+        if (env.getConversations()[i].id === id) { conversation = env.getConversations()[i]; break; }
       }
       if (!conversation) return;
       if (conversation.archived) {
@@ -904,8 +906,8 @@
     function toggleArchived(id) {
       if (blockWhileBusy()) return;
       var conversation = null;
-      for (var i = 0; i < conversations.length; i++) {
-        if (conversations[i].id === id) { conversation = conversations[i]; break; }
+      for (var i = 0; i < env.getConversations().length; i++) {
+        if (env.getConversations()[i].id === id) { conversation = env.getConversations()[i]; break; }
       }
       if (!conversation) return;
       conversation.archived = !conversation.archived;
@@ -926,14 +928,14 @@
     function deleteConversation(id) {
       if (blockWhileBusy()) return;
       var index = -1;
-      for (var i = 0; i < conversations.length; i++) {
-        if (conversations[i].id === id) { index = i; break; }
+      for (var i = 0; i < env.getConversations().length; i++) {
+        if (env.getConversations()[i].id === id) { index = i; break; }
       }
       if (index < 0) return;
-      var conversation = conversations[index];
+      var conversation = env.getConversations()[index];
       if (!window.confirm('删除会话「' + conversation.title + '」？删除后无法恢复。')) return;
       var wasActive = chat.activeId === conversation.id;
-      conversations.splice(index, 1);
+      env.getConversations().splice(index, 1);
       if (wasActive) {
         chat.generation += 1;
         chat.activeId = null;
@@ -947,7 +949,7 @@
     function archiveWorkspaceSessions(id) {
       var workspace = getWorkspace(id);
       if (!workspace || id === UNCATEGORIZED_WORKSPACE_ID) return;
-      var candidates = conversations.filter(function (conversation) {
+      var candidates = env.getConversations().filter(function (conversation) {
         return conversation.workspaceId === id && !conversation.archived;
       });
       if (!candidates.length) {
@@ -1020,7 +1022,7 @@
 
     function nextForkTitle(title) {
       var taken = Object.create(null);
-      conversations.forEach(function (conversation) { taken[conversation.title] = true; });
+      env.getConversations().forEach(function (conversation) { taken[conversation.title] = true; });
       var next = incrementedForkTitle(title);
       while (taken[next]) next = incrementedForkTitle(next);
       if (next.length > 60) {
@@ -1049,9 +1051,9 @@
         events: forkedEvents,
         messages: deriveMessagesFromEvents(forkedEvents)
       };
-      var sourceIndex = conversations.indexOf(source);
-      if (sourceIndex < 0) conversations.unshift(forked);
-      else conversations.splice(sourceIndex, 0, forked);
+      var sourceIndex = env.getConversations().indexOf(source);
+      if (sourceIndex < 0) env.getConversations().unshift(forked);
+      else env.getConversations().splice(sourceIndex, 0, forked);
       var workspace = getWorkspace(source.workspaceId);
       while (workspace) {
         workspace.collapsed = false;
@@ -1295,7 +1297,7 @@
       env.getWorkspaces().forEach(function (item) {
         if (item.parentId === id) item.parentId = promotedParentId;
       });
-      conversations.forEach(function (conversation) {
+      env.getConversations().forEach(function (conversation) {
         if (conversation.workspaceId !== id) return;
         conversation.workspaceId = bucket.id;
         moved += 1;

@@ -60,7 +60,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.24';
+      var AI_VERSION = window.ZBAIVersion || '0.0.25';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -1167,7 +1167,8 @@
         appendCopyAction: appendCopyAction,
         appendMessageTime: appendMessageTime,
         appendTurnErrorBox: appendTurnErrorBox,
-        applyConversationView: applyConversationView,
+        // 会话侧栏模块在 transcriptUi 之后装配；经延迟桥接读取其导出的 applyConversationView。
+        applyConversationView: function () { return applyConversationView(); },
         applyViewOption: applyViewOption,
         assistantMarkdown: assistantMarkdown,
         assistantTemplate: assistantTemplate,
@@ -1372,6 +1373,7 @@
         setWorkspaceActionsTargetId: function (value) { workspaceActionsTargetId = value; },
         getWorkspaceActionsTrigger: function () { return workspaceActionsTrigger; },
         setWorkspaceActionsTrigger: function (value) { workspaceActionsTrigger = value; },
+        getConversations: function () { return conversations; },
         getWorkspaces: function () { return workspaces; },
         setWorkspaces: function (value) { workspaces = value; }
       });

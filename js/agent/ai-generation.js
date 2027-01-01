@@ -50,6 +50,16 @@
     var validateAskUserQuestionArguments = env.validateAskUserQuestionArguments;
     var waitForTurnDelay = env.waitForTurnDelay;
 
+    function refreshTrajectoryAfterChange(conversation) {
+      if (!env.isTrajectoryActive()) return false;
+      renderTrajectoryView(conversation);
+      // 轨迹新增记录（回答完成、工具步骤、停止/失败）后固定落到最新尾部；
+      // 不能依赖渲染前的高度判断，连续同步更新时高度尚未稳定会停在旧底部。
+      scrollToBottom();
+      window.requestAnimationFrame(scrollToBottom);
+      return true;
+    }
+
     function startResponse(requestMessages, turn, conversation, requestConfig) {
       var requestOptions = buildAIRequestOptions(requestConfig.model, requestConfig.reasoningEffort);
       var retryId = newId('retry');
@@ -251,8 +261,7 @@
         }, stoppedAt);
         conversation.updatedAt = stoppedAt;
         saveHistoryState();
-        if (env.isTrajectoryActive()) renderTrajectoryView(conversation);
-        else renderConversation(conversation);
+        if (!refreshTrajectoryAfterChange(conversation)) renderConversation(conversation);
         showToast('已停止生成');
         finishTurn(turn);
       }
@@ -337,7 +346,7 @@
           if (stoppedDuringTools) return null;
           var toolStepEndedAt = Date.now();
           appendConversationEvent(conversation, 'step/end', { turn: turn.turnNumber, step: toolStep }, toolStepEndedAt);
-          if (env.isTrajectoryActive()) renderTrajectoryView(conversation);
+          refreshTrajectoryAfterChange(conversation);
           if (toolStep >= AI_MAX_TOOL_STEPS) {
             var tooManySteps = new Error('工具调用步骤过多，已停止继续执行。');
             tooManySteps.name = 'ModelRequestError';
@@ -432,6 +441,7 @@
         }
         turn.element.setAttribute('data-status', hasText ? 'done' : 'error');
         finishTurn(turn);
+        refreshTrajectoryAfterChange(conversation);
       }).catch(function (error) {
         if (error && error.aiStaleRequest) return;
         if (!isCurrentTurn(turn)) return;
@@ -450,8 +460,7 @@
           renderAssistantBody(turn);
           recordStoppedTurn(conversation, turn, stoppedAt);
           // stop 可能发生在对话或轨迹视图；从 messages 重建一次，别只改当前 DOM 的局部。
-          if (env.isTrajectoryActive()) renderTrajectoryView(conversation);
-          else renderConversation(conversation);
+          if (!refreshTrajectoryAfterChange(conversation)) renderConversation(conversation);
           showToast('已停止生成');
           finishTurn(turn);
           return;
@@ -476,6 +485,7 @@
         if (failedStored && failedStored.error) renderAssistantProcess(turn.element, failedStored, conversation);
         turn.element.setAttribute('data-status', 'error');
         finishTurn(turn);
+        refreshTrajectoryAfterChange(conversation);
       });
     }
 
