@@ -8,18 +8,19 @@
   --tj-ink-soft: #564b40;
   --tj-muted: #7c7065;
   --tj-faint: #9a8e82;
-  --tj-paper-top: rgba(255, 252, 246, .94);
-  --tj-paper: rgba(250, 244, 233, .88);
-  --tj-paper-soft: rgba(253, 248, 239, .72);
-  --tj-panel: rgba(255, 251, 244, .95);
-  --tj-panel-mobile: rgba(255, 251, 245, .985);
-  --tj-glass: rgba(251, 246, 238, .86);
-  --tj-inset: rgba(246, 239, 228, .62);
-  --tj-code: rgba(241, 234, 222, .72);
+  --tj-paper-top: rgba(255, 252, 246, .72);
+  --tj-paper: rgba(250, 244, 233, .58);
+  --tj-paper-soft: rgba(253, 248, 239, .42);
+  --tj-panel: rgba(255, 251, 244, .76);
+  --tj-panel-mobile: rgba(255, 251, 245, .88);
+  --tj-glass: rgba(251, 246, 238, .66);
+  --tj-inset: rgba(246, 239, 228, .40);
+  --tj-code: rgba(241, 234, 222, .52);
   --tj-line: rgba(94, 75, 57, .18);
   --tj-hair: rgba(94, 75, 57, .10);
   --tj-line-strong: rgba(94, 75, 57, .30);
   --tj-accent: #c66a49;
+  --tj-on-accent: #fffaf4;
   --tj-accent-strong: #9f4c30;
   --tj-accent-soft: rgba(198, 106, 73, .11);
   --tj-honey: #b88a4a;
@@ -55,18 +56,19 @@ html[data-theme="dark"] .trajectory-view {
   --tj-ink-soft: #d8cdc0;
   --tj-muted: #aa9e91;
   --tj-faint: #85796d;
-  --tj-paper-top: rgba(56, 49, 42, .87);
-  --tj-paper: rgba(40, 35, 31, .84);
-  --tj-paper-soft: rgba(44, 38, 33, .72);
-  --tj-panel: rgba(42, 37, 32, .95);
-  --tj-panel-mobile: rgba(41, 36, 31, .985);
-  --tj-glass: rgba(41, 36, 31, .86);
+  --tj-paper-top: rgba(56, 49, 42, .68);
+  --tj-paper: rgba(40, 35, 31, .56);
+  --tj-paper-soft: rgba(44, 38, 33, .40);
+  --tj-panel: rgba(42, 37, 32, .80);
+  --tj-panel-mobile: rgba(41, 36, 31, .88);
+  --tj-glass: rgba(41, 36, 31, .66);
   --tj-inset: rgba(255, 242, 224, .06);
-  --tj-code: rgba(15, 13, 11, .32);
+  --tj-code: rgba(15, 13, 11, .26);
   --tj-line: rgba(234, 211, 181, .16);
   --tj-hair: rgba(234, 211, 181, .085);
   --tj-line-strong: rgba(234, 211, 181, .30);
   --tj-accent: #e3946d;
+  --tj-on-accent: #2b211b;
   --tj-accent-strong: #f2b190;
   --tj-accent-soft: rgba(227, 148, 109, .14);
   --tj-honey: #d6ae73;
@@ -370,7 +372,7 @@ html[data-theme="dark"] .trajectory-timeline-cell.is-assistant { background: lin
   cursor: pointer;
   transition: background-color .16s ease, border-color .16s ease;
 }
-.trajectory-turn-label:hover { background: color-mix(in srgb, var(--tj-accent-soft) 72%, var(--tj-accent)); border-color: var(--tj-accent); color: var(--tj-paper-top); }
+.trajectory-turn-label:hover { background: color-mix(in srgb, var(--tj-accent-soft) 72%, var(--tj-accent)); border-color: var(--tj-accent); color: var(--tj-on-accent); }
 .trajectory-turn-label:focus-visible { outline: 2px solid var(--tj-accent); outline-offset: 2px; }
 .trajectory-turn.is-error-turn > .trajectory-row:first-child .trajectory-turn-label,
 .trajectory-turn.is-error-turn > .trajectory-summary-row .trajectory-turn-label { color: var(--tj-brick); background: var(--tj-brick-soft); border-color: color-mix(in srgb, var(--tj-brick) 42%, transparent); }

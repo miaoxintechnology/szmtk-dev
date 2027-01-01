@@ -1,10 +1,10 @@
 /* 数之谜题库 AI Agent 样式入口。实际样式按职责拆分到 ./css/agent/；加载顺序即层叠顺序。 */
-@import url("css/agent/tokens.css?v=0.0.27");
-@import url("css/agent/foundation.css?v=0.0.27");
-@import url("css/agent/layout.css?v=0.0.27");
-@import url("css/agent/conversation.css?v=0.0.27");
-@import url("css/agent/composer.css?v=0.0.27");
-@import url("css/agent/effort-slider.css?v=0.0.27");
-@import url("css/agent/trajectory.css?v=0.0.27");
-@import url("css/agent/feedback.css?v=0.0.27");
-@import url("css/agent/background.css?v=0.0.27");
+@import url("css/agent/tokens.css?v=0.0.28");
+@import url("css/agent/foundation.css?v=0.0.28");
+@import url("css/agent/layout.css?v=0.0.28");
+@import url("css/agent/conversation.css?v=0.0.28");
+@import url("css/agent/composer.css?v=0.0.28");
+@import url("css/agent/effort-slider.css?v=0.0.28");
+@import url("css/agent/trajectory.css?v=0.0.28");
+@import url("css/agent/feedback.css?v=0.0.28");
+@import url("css/agent/background.css?v=0.0.28");
