@@ -1084,28 +1084,73 @@
       return inspector;
     }
 
-    // Actual-time timeline spans. Event timestamps are completion times, so subtract the
-    // recorded decode/reasoning durations to recover when each generation phase started.
-    function trajectoryActualSpan(row, turn) {
-      var eventTime = typeof row.eventTime === 'number' && Number.isFinite(row.eventTime)
-        ? row.eventTime
-        : turn.startTime;
-      var start = eventTime;
-      var end = eventTime;
-      if (row.kind === 'assistant') {
-        var totalMs = typeof row.decodeMs === 'number' && row.decodeMs > 0
-          ? row.decodeMs
-          : (typeof row.reasoningMs === 'number' && row.reasoningMs > 0 ? row.reasoningMs : 0);
-        start = eventTime - totalMs;
-        end = eventTime;
-      } else if (row.kind === 'tool') {
-        var toolEnd = typeof row.resultEventTime === 'number' ? row.resultEventTime
-          : (typeof row.durationMs === 'number' ? eventTime + row.durationMs : eventTime);
-        end = Math.max(eventTime, toolEnd);
+    // 三条泳道共用一条横轴。把每个过程分到的宽度直接相加得到 left，保证相邻块首尾相接；
+    // 实际时间模式按已记录耗时占比分配，瞬时/未记录耗时的过程锁到极小可见份额，
+    // 其余过程按权重分剩余宽度。这样不需要绝对时间戳、错层偏移或尾部夹取。
+    function allocateTrajectoryTimelineWidths(items, actualTime, trackWidth) {
+      var count = items.length;
+      var widths = new Array(count);
+      var index;
+      if (!count) return widths;
+      if (!actualTime) {
+        for (index = 0; index < count; index++) widths[index] = 100 / count;
+        return widths;
       }
-      start = Math.max(turn.startTime, Math.min(turn.endTime === null ? eventTime : turn.endTime, start));
-      end = Math.max(start, Math.min(turn.endTime === null ? eventTime : turn.endTime, end));
-      return { start: start, end: end };
+      var weights = new Array(count);
+      var positive = [];
+      for (index = 0; index < count; index++) {
+        var duration = items[index].row.durationMs;
+        var weight = typeof duration === 'number' && isFinite(duration) && duration > 0 ? duration : 0;
+        weights[index] = weight;
+        if (weight > 0) positive.push(index);
+      }
+      if (!positive.length) {
+        for (index = 0; index < count; index++) widths[index] = 100 / count;
+        return widths;
+      }
+      // 无耗时的小块在桌面约 4px 以上、窄屏仍可见；数量很多时上限为平均份额的 45%。
+      var floorShare = Math.min(0.02, 0.45 / count, Math.max(0.004, 2 / Math.max(1, trackWidth || 1)));
+      var remaining = 1;
+      var free = [];
+      for (index = 0; index < count; index++) {
+        if (weights[index] > 0) free.push(index);
+        else { widths[index] = floorShare; remaining -= floorShare; }
+      }
+      while (free.length) {
+        var freeWeight = 0;
+        for (index = 0; index < free.length; index++) freeWeight += weights[free[index]];
+        var tooSmall = [];
+        var keep = [];
+        for (index = 0; index < free.length; index++) {
+          var at = free[index];
+          var share = remaining * weights[at] / freeWeight;
+          if (share < floorShare) tooSmall.push(at);
+          else keep.push(at);
+        }
+        if (!tooSmall.length) {
+          for (index = 0; index < free.length; index++) {
+            var atShare = free[index];
+            widths[atShare] = remaining * weights[atShare] / freeWeight;
+          }
+          remaining = 0;
+          break;
+        }
+        // 太短的已记录耗时过程也锁到可见下限，剩余份额在较长过程间重新按权重分配。
+        for (index = 0; index < tooSmall.length; index++) {
+          widths[tooSmall[index]] = floorShare;
+          remaining -= floorShare;
+        }
+        free = keep;
+      }
+      // 数值兜底：极端数据下若全被锁到下限仍有剩余，只均摊给有时长的过程。
+      if (remaining > 1e-9) {
+        var add = remaining / positive.length;
+        for (index = 0; index < positive.length; index++) widths[positive[index]] += add;
+      }
+      var sum = 0;
+      for (index = 0; index < count; index++) sum += widths[index];
+      for (index = 0; index < count; index++) widths[index] = widths[index] / sum * 100;
+      return widths;
     }
 
     function disconnectTrajectoryLoadObserver() {
@@ -1262,8 +1307,10 @@
       durationMode.setAttribute('data-trajectory-focus-restore', 'duration-mode');
       var actualTime = aiPreferences.trajectoryUseActualTime === true;
       durationMode.setAttribute('aria-pressed', actualTime ? 'true' : 'false');
-      durationMode.setAttribute('aria-label', actualTime ? '时间线按实际时间显示' : '时间线按等宽操作显示');
-      durationMode.title = actualTime ? '实际时间：按记录到的起止时刻与耗时比例显示；点击切换为等宽操作' : '等宽操作：每个过程等宽；点击切换为实际时间';
+      durationMode.setAttribute('aria-label', actualTime ? '时间线按实际耗时比例显示' : '时间线按等宽操作显示');
+      durationMode.title = actualTime
+        ? '实际时间：有耗时的过程按记录时长占比分配宽度，无耗时记录保留最小可见块；始终按操作顺序首尾相接铺满'
+        : '等宽操作：每个过程等宽；点击切换为实际时间';
       durationMode.innerHTML = '<span aria-hidden="true">↔</span><span>实际时间</span>';
       durationMode.addEventListener('click', function () {
         aiPreferences.trajectoryUseActualTime = !(aiPreferences.trajectoryUseActualTime === true);
@@ -1312,7 +1359,11 @@
       searchWrap.appendChild(searchInput);
       toolbar.appendChild(actions);
       toolbar.appendChild(searchWrap);
-      trajectoryView.appendChild(toolbar);
+      // 工具栏与三泳道共用同一个 sticky 容器，下面的步骤日志才是滚动内容。
+      var stickyHead = document.createElement('div');
+      stickyHead.className = 'trajectory-sticky-head';
+      stickyHead.appendChild(toolbar);
+      trajectoryView.appendChild(stickyHead);
 
       if (allTurns.length === 0) {
         var empty = document.createElement('div');
@@ -1355,100 +1406,42 @@
       renderedVisible.forEach(function (entry) {
         entry.rows.forEach(function (row) { timelineItems.push({ row: row, turn: entry.turn }); });
       });
-      var timelineTotal = Math.max(1, timelineItems.length);
-      var rangeStart = Infinity;
-      var rangeEnd = -Infinity;
-      renderedVisible.forEach(function (entry) {
-        var rangeTurn = entry.turn;
-        if (typeof rangeTurn.startTime === 'number') rangeStart = Math.min(rangeStart, rangeTurn.startTime);
-        if (typeof rangeTurn.endTime === 'number') rangeEnd = Math.max(rangeEnd, rangeTurn.endTime);
-        entry.rows.forEach(function (rangeRow) {
-          if (typeof rangeRow.eventTime === 'number' && Number.isFinite(rangeRow.eventTime)) {
-            rangeStart = Math.min(rangeStart, rangeRow.eventTime);
-            rangeEnd = Math.max(rangeEnd, rangeRow.eventTime);
-          }
-        });
-      });
-      if (!isFinite(rangeStart)) rangeStart = Date.now();
-      if (!isFinite(rangeEnd) || rangeEnd < rangeStart) rangeEnd = rangeStart + 1;
-      var rangeSpan = Math.max(1, rangeEnd - rangeStart);
-      // Attach before placing spans so actual-time bars can use measured pixel widths
-      // (minimum hit width and end-of-track clamping cannot be expressed reliably in % alone).
       plot.appendChild(laneLabels);
       plot.appendChild(timelineTrack);
       timeline.appendChild(plot);
-      trajectoryView.appendChild(timeline);
-      var timelineTrackWidth = Math.max(1, timelineTrack.clientWidth || 1);
-      var boundarySeen = Object.create(null);
-      var actualLaneLastPct = Object.create(null);
-      var actualLaneStack = Object.create(null);
+      stickyHead.appendChild(timeline);
+      // 三条泳道共用一条时间轴：所有过程依次占一个横轴区段，同一时刻只有一个泳道有色块。
+      // 等宽模式每段等宽；实际时间模式按已记录耗时比例分配，再用极小可见块兼容无耗时事件。
+      // 两种模式都从 0 累计铺到 100%，不按绝对时间戳摆放，因此不会留下空档或叠层。
+      var timelineWidths = allocateTrajectoryTimelineWidths(timelineItems, actualTime, timelineTrack.clientWidth);
+      var timelineLeftPct = 0;
       timelineItems.forEach(function (item, index) {
         var row = item.row;
         var timelineTurn = item.turn;
         var laneId = row.kind === 'tool' ? 'tool' : ((row.kind === 'assistant' || row.kind === 'reasoning' || row.kind === 'output' || row.kind === 'error' || row.kind === 'model') ? 'model' : 'input');
         var laneIndex = laneId === 'tool' ? 2 : (laneId === 'model' ? 1 : 0);
-        var leftPct;
-        var widthPct;
-        var spanStart = null;
-        var spanEnd = null;
-        if (actualTime) {
-          var actualSpan = trajectoryActualSpan(row, timelineTurn);
-          spanStart = Math.max(rangeStart, Math.min(rangeEnd, actualSpan.start));
-          spanEnd = Math.max(spanStart, Math.min(rangeEnd, actualSpan.end));
-          leftPct = Math.max(0, Math.min(100, (spanStart - rangeStart) / rangeSpan * 100));
-        } else {
-          var equalSlot = 100 / timelineTotal;
-          leftPct = index * equalSlot + equalSlot * 0.06;
-          widthPct = equalSlot * 0.88;
-        }
-        if (!boundarySeen[timelineTurn.turn]) {
-          boundarySeen[timelineTurn.turn] = true;
-          var boundary = document.createElement('span');
-          boundary.className = 'trajectory-timeline-boundary';
-          boundary.setAttribute('aria-hidden', 'true');
-          boundary.setAttribute('data-trajectory-timeline-turn', String(timelineTurn.turn));
-          var boundaryLeft = actualTime
-            ? Math.max(0, Math.min(100, ((timelineTurn.startTime || rangeStart) - rangeStart) / rangeSpan * 100))
-            : index / timelineTotal * 100;
-          boundary.style.left = boundaryLeft + '%';
-          timelineTrack.appendChild(boundary);
-        }
+        var leftPct = timelineLeftPct;
+        var widthPct = timelineWidths[index];
+        timelineLeftPct += widthPct;
         var cell = document.createElement('button');
         cell.type = 'button';
         cell.className = 'trajectory-timeline-cell is-' + row.kind + (row.kind === 'error' || row.toolStatus === 'error' ? ' is-error' : '');
         var timelineStack = 0;
-        if (actualTime) {
-          var previousLeftPct = actualLaneLastPct[laneId];
-          if (typeof previousLeftPct === 'number' && Math.abs(previousLeftPct - leftPct) < 1.25) timelineStack = (actualLaneStack[laneId] || 0) + 1;
-          actualLaneStack[laneId] = timelineStack;
-          actualLaneLastPct[laneId] = leftPct;
-          var rawLeftPx = (spanStart - rangeStart) / rangeSpan * timelineTrackWidth;
-          var rawWidthPx = Math.max(0, (spanEnd - spanStart)) / rangeSpan * timelineTrackWidth;
-          var barGap = Math.min(rawWidthPx * 0.08, 1);
-          var minBarWidth = row.kind === 'error' || row.toolStatus === 'error' ? 10 : 2;
-          var actualWidthPx = Math.min(timelineTrackWidth, Math.max(minBarWidth, rawWidthPx - barGap * 2));
-          var stackOffset = timelineStack * 10;
-          var clampedLeftPx = Math.max(0, Math.min(timelineTrackWidth - actualWidthPx, rawLeftPx + barGap + stackOffset));
-          cell.style.left = clampedLeftPx.toFixed(2) + 'px';
-          cell.style.width = actualWidthPx.toFixed(2) + 'px';
-          cell.setAttribute('data-trajectory-timeline-start', String(spanStart));
-          cell.setAttribute('data-trajectory-timeline-end', String(spanEnd));
-        } else {
-          cell.style.left = leftPct + '%';
-          cell.style.width = widthPct + '%';
-        }
+        cell.style.left = leftPct + '%';
+        cell.style.width = widthPct + '%';
         cell.setAttribute('data-trajectory-timeline-stack', String(timelineStack));
         cell.style.top = (7 + laneIndex * 14) + 'px';
         cell.setAttribute('data-trajectory-timeline-row-id', row.id);
         cell.setAttribute('data-trajectory-timeline-lane', laneId);
         cell.setAttribute('data-trajectory-timeline-kind', row.kind);
+        cell.setAttribute('data-trajectory-timeline-duration-ms', String(typeof row.durationMs === 'number' ? row.durationMs : 0));
         cell.setAttribute('data-trajectory-focus-restore', 'timeline:' + row.id);
         cell.setAttribute('aria-pressed', state.selectedRowId === row.id ? 'true' : 'false');
         cell.setAttribute('aria-controls', 'trajectoryInspector');
         var tooltip = (row.stepNumber !== null ? '第 ' + row.stepNumber + ' 步 · ' : '') + row.title;
         if (row.metric) tooltip += '\n' + row.metric;
         if (typeof row.durationMs === 'number') tooltip += '\n耗时 ' + formatTrajectoryDuration(row.durationMs);
-        if (actualTime && row.stepNumber !== null) tooltip += '\n实际时间：块宽按记录耗时，等宽保留可见下限；同刻记录已错开';
+        if (actualTime) tooltip += '\n实际时间：按本次记录到的耗时比例分配宽度，无耗时记录保留最小可见块';
         cell.title = tooltip;
         cell.setAttribute('aria-label', (row.stepNumber !== null ? '第 ' + row.stepNumber + ' 步，' : '') + row.title + '，' + row.tag + (row.metric ? '，' + row.metric : '') + '；点击查看记录');
         cell.addEventListener('click', function () {
@@ -1626,7 +1619,6 @@
       appendTrajectoryJsonTree: appendTrajectoryJsonTree,
       appendTrajectoryFact: appendTrajectoryFact,
       renderTrajectoryInspector: renderTrajectoryInspector,
-      trajectoryActualSpan: trajectoryActualSpan,
       disconnectTrajectoryLoadObserver: disconnectTrajectoryLoadObserver,
       observeTrajectoryLoadMore: observeTrajectoryLoadMore,
       appendTrajectoryLoadMore: appendTrajectoryLoadMore,

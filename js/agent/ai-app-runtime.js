@@ -60,7 +60,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.31';
+      var AI_VERSION = window.ZBAIVersion || '0.0.32';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -116,7 +116,9 @@
         SIDEBAR_WIDTH_DEFAULT: SIDEBAR_WIDTH_DEFAULT,
         SIDEBAR_WIDTH_MAX: SIDEBAR_WIDTH_MAX,
         SIDEBAR_WIDTH_MIN: SIDEBAR_WIDTH_MIN,
-        isHistoryObject: function (value) { return isHistoryObject(value); },
+        // coreUtils 在 historyCore 之前装配，不能前向引用下面才赋值的同名变量；
+        // 否则 readAiPreferences() 的异常会被静默吞掉，刷新后全部偏好都回到默认值。
+        isHistoryObject: function (value) { return !!value && typeof value === 'object' && !Array.isArray(value); },
         getAiPreferences: function () { return aiPreferences; }
       });
       var newId = coreUtils.newId;
@@ -1337,7 +1339,6 @@
         thread: thread,
         title: title,
         toggleTrajectoryRow: toggleTrajectoryRow,
-        trajectoryActualSpan: trajectoryActualSpan,
         trajectoryApi: trajectoryApi,
         trajectoryPreview: trajectoryPreview,
         trajectoryRawRecord: trajectoryRawRecord,
@@ -1461,7 +1462,6 @@
       var appendTrajectoryJsonTree = sessionSidebar.appendTrajectoryJsonTree;
       var appendTrajectoryFact = sessionSidebar.appendTrajectoryFact;
       var renderTrajectoryInspector = sessionSidebar.renderTrajectoryInspector;
-      var trajectoryActualSpan = sessionSidebar.trajectoryActualSpan;
       var disconnectTrajectoryLoadObserver = sessionSidebar.disconnectTrajectoryLoadObserver;
       var observeTrajectoryLoadMore = sessionSidebar.observeTrajectoryLoadMore;
       var appendTrajectoryLoadMore = sessionSidebar.appendTrajectoryLoadMore;

@@ -107,7 +107,6 @@
     var thread = env.thread;
     var title = env.title;
     var toggleTrajectoryRow = env.toggleTrajectoryRow;
-    var trajectoryActualSpan = env.trajectoryActualSpan;
     var trajectoryApi = env.trajectoryApi;
     var trajectoryPreview = env.trajectoryPreview;
     var trajectoryRawRecord = env.trajectoryRawRecord;
@@ -378,7 +377,6 @@
     var appendTrajectoryJsonTree = trajectoryApi.appendTrajectoryJsonTree;
     var appendTrajectoryFact = trajectoryApi.appendTrajectoryFact;
     var renderTrajectoryInspector = trajectoryApi.renderTrajectoryInspector;
-    var trajectoryActualSpan = trajectoryApi.trajectoryActualSpan;
     var disconnectTrajectoryLoadObserver = trajectoryApi.disconnectTrajectoryLoadObserver;
     var observeTrajectoryLoadMore = trajectoryApi.observeTrajectoryLoadMore;
     var appendTrajectoryLoadMore = trajectoryApi.appendTrajectoryLoadMore;
@@ -1421,7 +1419,6 @@
       appendTrajectoryJsonTree: appendTrajectoryJsonTree,
       appendTrajectoryFact: appendTrajectoryFact,
       renderTrajectoryInspector: renderTrajectoryInspector,
-      trajectoryActualSpan: trajectoryActualSpan,
       disconnectTrajectoryLoadObserver: disconnectTrajectoryLoadObserver,
       observeTrajectoryLoadMore: observeTrajectoryLoadMore,
       appendTrajectoryLoadMore: appendTrajectoryLoadMore,

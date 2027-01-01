@@ -87,10 +87,16 @@ html[data-theme="dark"] .trajectory-view {
 .main[data-view="chat"][data-conversation-view="trajectory"] .thread { display: none; }
 
 /* ---------- 紧凑工具栏 ---------- */
-.trajectory-toolbar {
+.trajectory-sticky-head {
   position: sticky;
   top: 0;
   z-index: 6;
+  background: var(--tj-glass);
+  -webkit-backdrop-filter: blur(10px) saturate(1.04);
+  backdrop-filter: blur(10px) saturate(1.04);
+}
+.trajectory-toolbar {
+  position: static;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -101,9 +107,7 @@ html[data-theme="dark"] .trajectory-view {
   border: 0;
   border-bottom: 1px solid var(--tj-line);
   border-radius: 0;
-  background: var(--tj-glass);
-  -webkit-backdrop-filter: blur(10px) saturate(1.04);
-  backdrop-filter: blur(10px) saturate(1.04);
+  background: transparent;
   box-shadow: none;
 }
 .trajectory-toolbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -168,11 +172,11 @@ html[data-theme="dark"] .trajectory-view {
 /* ---------- 三线谱：输入 / 模型 / 工具 ---------- */
 .trajectory-timeline {
   display: block;
-  margin-top: 8px;
+  margin-top: 0;
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-top: 1px solid var(--tj-hair);
+  border-top: 0;
   border-bottom: 1px solid var(--tj-line);
   border-radius: 0;
   background: transparent;
@@ -202,16 +206,14 @@ html[data-theme="dark"] .trajectory-view {
 .trajectory-timeline-labels span:nth-child(3) { top: 35px; }
 .trajectory-timeline-labels span:nth-child(3)::before { background: var(--tj-blue); }
 .trajectory-timeline-track { position: relative; display: block; height: 46px; min-width: 0; overflow: hidden; cursor: default; }
-.trajectory-timeline-boundary { position: absolute; z-index: 1; top: 5px; bottom: 5px; width: 1px; background: var(--tj-hair); pointer-events: none; }
 .trajectory-timeline-cell {
   position: absolute;
   z-index: 2;
   box-sizing: border-box;
-  min-width: 2px;
   height: 8px;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--tj-faint);
   opacity: .78;
   cursor: pointer;
@@ -227,7 +229,7 @@ html[data-theme="dark"] .trajectory-view {
 .trajectory-timeline-cell.is-assistant { background: var(--tj-accent); opacity: .9; }
 .trajectory-timeline-cell.is-tool { background: var(--tj-blue); opacity: .94; }
 .trajectory-timeline-cell.is-model { background: var(--tj-faint); opacity: .70; }
-.trajectory-timeline-cell.is-error, .trajectory-timeline-cell.is-error:hover { background: var(--tj-brick); opacity: 1; box-shadow: none; min-width: 10px; }
+.trajectory-timeline-cell.is-error, .trajectory-timeline-cell.is-error:hover { background: var(--tj-brick); opacity: 1; box-shadow: none; }
 html[data-theme="dark"] .trajectory-timeline-cell.is-output { background: #e6a07e; }
 html[data-theme="dark"] .trajectory-timeline-cell.is-assistant { background: var(--tj-accent); }
 
@@ -492,7 +494,7 @@ html[data-theme="dark"] .trajectory-tag.is-tool { color: var(--tj-blue); backgro
 .trajectory-inspector-shield { display: none; }
 .trajectory-inspector {
   position: sticky;
-  top: 54px;
+  top: 92px;
   box-sizing: border-box;
   min-width: 0;
   /* 首屏时详情卡从时间线下开始，按滚动区实际剩余高度收敛，避免初始底部被输入区裁切。 */
@@ -850,7 +852,7 @@ html[data-theme="dark"] .trajectory-json-value.is-boolean, html[data-theme="dark
   .trajectory-toolbar-button { height: 25px; padding: 0 6px; font-size: 11px; }
   .trajectory-toolbar-count { margin-left: 1px; padding-left: 7px; font-size: 10.5px; }
   .trajectory-search { width: 136px; height: 26px; padding: 0 7px; border-radius: 7px; }
-  .trajectory-timeline { margin-top: 7px; border-radius: 0; }
+  .trajectory-timeline { margin-top: 0; border-radius: 0; }
   .trajectory-timeline-plot { grid-template-columns: 40px minmax(0, 1fr); }
   .trajectory-timeline-labels span { right: 4px; font-size: 9px; letter-spacing: 0; }
   .trajectory-timeline-labels span::before { display: none; }
