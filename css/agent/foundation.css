@@ -3,14 +3,14 @@
     /* 全页自包含黑体：字体文件随仓库提供，不从系统或网络加载。 */
     @font-face {
       font-family: "Noto Sans SC";
-      src: url("fonts/noto-sans-sc-chinese-simplified-400-normal.woff2") format("woff2");
+  src: url("../../fonts/noto-sans-sc-chinese-simplified-400-normal.woff2") format("woff2");
       font-style: normal;
       font-weight: 400;
       font-display: swap;
     }
     @font-face {
       font-family: "Ubuntu Mono";
-      src: url("fonts/ubuntu-mono-latin-400-normal.woff2") format("woff2");
+  src: url("../../fonts/ubuntu-mono-latin-400-normal.woff2") format("woff2");
       font-style: normal;
       font-weight: 400;
       font-display: swap;

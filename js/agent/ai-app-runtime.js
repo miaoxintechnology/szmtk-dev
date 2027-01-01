@@ -60,7 +60,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.29';
+      var AI_VERSION = window.ZBAIVersion || '0.0.30';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -1168,10 +1168,12 @@
         DEFAULT_AI_MODEL: DEFAULT_AI_MODEL,
         appendCopyAction: appendCopyAction,
         appendMessageTime: appendMessageTime,
-        appendTurnErrorBox: appendTurnErrorBox,
+        // 同一装配顺序：报错气泡 helper 也来自稍后装配的会话侧栏，必须延迟读取。
+        appendTurnErrorBox: function () { return appendTurnErrorBox.apply(null, arguments); },
         // 会话侧栏模块在 transcriptUi 之后装配；经延迟桥接读取其导出的 applyConversationView。
         applyConversationView: function () { return applyConversationView(); },
-        applyViewOption: applyViewOption,
+        // 会话侧栏在 transcriptUi 之后装配，列表项动作必须经延迟桥接调用。
+        applyViewOption: function () { return applyViewOption.apply(null, arguments); },
         assistantMarkdown: assistantMarkdown,
         assistantTemplate: assistantTemplate,
         attachAssistantFooter: attachAssistantFooter,
@@ -1181,8 +1183,8 @@
         createQuestionAnswerBubble: createQuestionAnswerBubble,
         formatRelativeTime: formatRelativeTime,
         getWorkspaceName: getWorkspaceName,
-        openConversation: openConversation,
-        openSessionActionsMenu: openSessionActionsMenu,
+        openConversation: function () { return openConversation.apply(null, arguments); },
+        openSessionActionsMenu: function () { return openSessionActionsMenu.apply(null, arguments); },
         refreshStickyDisclosures: refreshStickyDisclosures,
         renderAssistantProcess: renderAssistantProcess,
         renderComposerStats: renderComposerStats,
@@ -1193,9 +1195,9 @@
         setView: setView,
         stopActiveSpeech: stopActiveSpeech,
         thread: thread,
-        toggleArchived: toggleArchived,
-        toggleConversationPin: toggleConversationPin,
-        toggleSessionActionsMenu: toggleSessionActionsMenu,
+        toggleArchived: function () { return toggleArchived.apply(null, arguments); },
+        toggleConversationPin: function () { return toggleConversationPin.apply(null, arguments); },
+        toggleSessionActionsMenu: function () { return toggleSessionActionsMenu.apply(null, arguments); },
         updateBackToBottomButton: updateBackToBottomButton,
         updateWorkspaceContext: updateWorkspaceContext,
         wireReasoningToggle: wireReasoningToggle,
