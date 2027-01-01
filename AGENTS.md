@@ -15,17 +15,18 @@
 - 纯静态前端，无构建步骤、无后端、无框架。`node serve.mjs`、`python serve.py` 或 `start.bat` 只起本地静态服务器（默认 `http://127.0.0.1:8123/`，端口冲突递增到 8130）。
 - 第三方库和字体全部放本地 `vendor/`、`fonts/`，许可证随目录保存；AI 页参考 DeepSeek Harness（DSH）的界面设计，上游 MIT 许可证与来源说明固定保存在 `vendor/deepseek-harness/LICENSE` 和同目录 `README.md`，不能删除或只写口头致谢；不要新增运行时公共 CDN、远程字体或“先 npm install 才能打开”的依赖。`package.json` 主要记录版本/启动脚本，浏览器运行不依赖安装 npm 包。
 - 代码仓库是 `miaoxintechnology/szmtk-dev`；题库数据在同级 `miaoxintechnology-szmtk-content` 仓库。不要把题库数据搬进代码仓库。
-- `agent.html` 只放页面骨架、图标和脚本加载；`agent.js` 是装配入口（启动、状态与事件编排），`agent.css` 放 AI 样式。不要把大段内联脚本/样式塞回 HTML，也不要把已拆出的独立职责重新堆回入口。题库页的 `app.js` / `index.html` 与 AI 页要分开改，除非明确是在改共享模块。
+- `agent.html` 只放页面骨架、图标和脚本加载；`agent.js` 是极简启动入口（只调用 `js/agent/ai-app-runtime.js` 的 `start()`），`agent.css` 放 AI 样式。不要把大段内联脚本/样式塞回 HTML，也不要把已拆出的独立职责重新堆回入口。题库页的 `app.js` / `index.html` 与 AI 页要分开改，除非明确是在改共享模块。
 - AI 脚本模块（0.0.22）：`agent.html` 在 `agent.js` 前依次加载 `js/agent/ai-*.js`。`ai-background.js` 是独立数学背景动画；`ai-history-core.js` 是 v1–v6 归一化/迁移/校验/请求投影工厂；`ai-trajectory.js` 持有轨迹状态并负责数据投影、时间线、表格、五页签检查器；`ai-question-ui.js` 负责 `ask_user_question` 校验、题卡、过程行和问答气泡；`ai-speech.js` 负责 TTS/PCM/WAV/缓存；`ai-effort-slider.js` 负责思考强度滑条；`ai-session-export.js` 负责 Markdown/JSONL/ZIP 纯数据生成。 `ai-layout-controls.js` 负责列宽/侧栏/字号控制，`ai-model-picker.js` 负责模型与思考强度菜单，`ai-usage-stats.js` 负责用量/上下文统计与页脚。模块通过 `window.ZBAI*.create(env)` 显式注入 DOM、历史函数、偏好/状态回调，禁止偷依赖外层闭包变量；新增文件要在 `agent.html` 用当前 AI `?v=` 加载并同步 README/维护说明。
-- 题库脚本模块（0.10.0）：`index.html` 在 `app.js` 前加载 `js/app/content.js`、`js/markdown.js`、`js/app/url-state.js`、`js/app/image-viewer.js`、`js/app/bank-notes.js`、`js/app/bank-background.js`。题库专用模块统一在 `js/app/`，AI 专用模块统一在 `js/agent/`，两端共用的 `js/markdown.js` 留在 `js/` 根。`app.js` 只做入口/状态编排；题库的笔记/进度 IndexedDB+localStorage 存储和管理背景动画已分别拆入 `js/app/bank-notes.js`、`js/app/bank-background.js`。题库版本递增时同步更新 `index.html` 内联 `VER`、全部题库资源 `?v=`、`app.js` 的 `VER` 与 `package.json.version`（AI `aiVersion` 不动）。
+- 题库脚本模块（0.10.0）：`index.html` 在 `app.js` 前加载 `js/app/content.js`、`js/markdown.js`、`js/app/url-state.js`、`js/app/image-viewer.js`、`js/app/bank-notes.js`、`js/app/bank-background.js`。题库专用模块统一在 `js/app/`，AI 专用模块统一在 `js/agent/`，两端共用的 `js/markdown.js` 留在 `js/` 根。`app.js` 只做 5 行极简启动（调用 `js/app/bank-runtime.js` 的 `start()`），运行时装配在 `bank-runtime.js`；题库的笔记/进度 IndexedDB+localStorage 存储和管理背景动画已分别拆入 `js/app/bank-notes.js`、`js/app/bank-background.js`。题库版本递增时同步更新 `index.html` 内联 `VER`、全部题库资源 `?v=`、`js/app/bank-runtime.js` 的 `VER` 与 `package.json.version`（AI `aiVersion` 不动）。
+- 0.0.24 / 0.10.1 模块化现状：AI 入口 `agent.js` 与题库入口 `app.js` 均只保留启动调用（5 行），具体装配分别在 `js/agent/ai-app-runtime.js`、`js/app/bank-runtime.js`。AI 另有 `ai-core-utils.js`、`ai-history-store.js`、`ai-message-tools.js`、`ai-turn-lifecycle.js`、`ai-transcript-ui.js`、`ai-generation.js`、`ai-session-sidebar.js`、`ai-bootstrap.js` 等工厂模块；题库另有 `bank-select.js`、`bank-card-render.js`、`bank-card-actions.js`。后续继续把 runtime 中尚未独立的状态/筛选/渲染职责拆到 `js/agent/`、`js/app/`，不要把实现堆回入口。
 
 ## 3. 两套版本，各管各的
 
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
-| 题库前端版本 | `index.html`、`app.js` 的 `VER`、`package.json.version`；当前 `0.10.0` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
-| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.23`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `agent.css`、`agent.js`、`js/markdown.js` 及 `agent.html` 加载的全部 `js/agent/ai-*.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
-| AI 会话历史格式 | `agent.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
+| 题库前端版本 | `index.html` 内联 `VER`、`js/app/bank-runtime.js` 的 `VER`、`package.json.version`；当前 `0.10.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
+| AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.24`（起始 `0.0.0`） | 只改 AI 时递增，同时更新 `agent.css`、`agent.js`、`js/agent/ai-app-runtime.js`、`js/markdown.js` 及 `agent.html` 加载的全部 `js/agent/ai-*.js` 的 `?v=` 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
+| AI 会话历史格式 | `js/agent/ai-app-runtime.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
 
 版本规则来自用户明确要求：
@@ -33,7 +34,7 @@
 - **AI 不用 Git tag，也不用题库内容标签。** AI 版本只存在于代码、URL 的 `av=<当前版本>` 参数和资源缓存查询串中。
 - 打开 AI 页时，缺失或旧的 `av` 会被 `<head>` 中的同步脚本用 `history.replaceState` 改回当前版本；保留其他 query 和 hash，不新增历史、不刷新。
 - 共用模块（尤其 `js/markdown.js`）同时影响两端时，按实际影响同步递增两边版本；只是改题库而完全没碰 AI 时保持 AI 版本。
-- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.23`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底，`0.0.12` 为请求最大输出长度提高到393216 tokens，`0.0.13` 为 AI 页面注明 DSH 设计参考并收录上游 MIT 许可证，`0.0.14` 为 AI 页样式与脚本改用 `agent.css`/`agent.js` 命名，`js/agent/ai-client.js` 仍沿用原名，`0.0.15` 完善主界面分层、条件 sticky、移动端轨迹详情、全内容懒加载和请求超时处理，`0.0.16` 按当前模型拼接系统提示词，`0.0.17` 将模型切换改为 DSH 风格上下文注入并统一过程披露，`0.0.18` 实现首个工具 `ask_user_question`、DSH 形状工具记录和提问卡片，`0.0.19` 把条件 sticky 从“已完成”摘要改为长思维链的“思考”标题行，`0.0.20` 将系统提示词明确为保留原名称的通用 AI Agent 定位，`0.0.21` 修复移动端轨迹详情遮罩拦截卡片操作，`0.0.22` 对齐 DSH 0.4.0-alpha.1 提问 UI 并把脚本拆成 js/agent/ai-* 模块，`0.0.23` 继续拆出模型选择、布局控制与用量统计模块）。
+- 改 AI 后若忘记递增版本，用户会认为缓存/版本标记错误。当前 AI 版本是 `0.0.24`（`0.0.1` 为 v5 历史重构，`0.0.2` 为 ZIP 导出命名调整，`0.0.3` 为 DSH 对齐的 v6 历史，`0.0.4` 为停止生成与中断历史，`0.0.5` 为轨迹详情“原始”纯文本与“JSON”分页，`0.0.6` 为可折叠 JSON 树，`0.0.7` 为导出日志增加 `tips.txt`，`0.0.8` 为停止生成/JSON 树/导出路径补维护注释，`0.0.9` 为展开的思维链正文和输入卡片降低背景不透明度，`0.0.10` 为移动端软键盘与输入法兼容修复，`0.0.11` 为 AI 主界面内容块、控件和浮层补齐半透明底，`0.0.12` 为请求最大输出长度提高到393216 tokens，`0.0.13` 为 AI 页面注明 DSH 设计参考并收录上游 MIT 许可证，`0.0.14` 为 AI 页样式与脚本改用 `agent.css`/`agent.js` 命名，`js/agent/ai-client.js` 仍沿用原名，`0.0.15` 完善主界面分层、条件 sticky、移动端轨迹详情、全内容懒加载和请求超时处理，`0.0.16` 按当前模型拼接系统提示词，`0.0.17` 将模型切换改为 DSH 风格上下文注入并统一过程披露，`0.0.18` 实现首个工具 `ask_user_question`、DSH 形状工具记录和提问卡片，`0.0.19` 把条件 sticky 从“已完成”摘要改为长思维链的“思考”标题行，`0.0.20` 将系统提示词明确为保留原名称的通用 AI Agent 定位，`0.0.21` 修复移动端轨迹详情遮罩拦截卡片操作，`0.0.22` 对齐 DSH 0.4.0-alpha.1 提问 UI 并把脚本拆成 js/agent/ai-* 模块，`0.0.23` 继续拆出模型选择、布局控制与用量统计模块，`0.0.24` 继续拆出核心工具/偏好、消息工具、历史持久化、轮次生命周期、转录/侧栏、生成循环与启动事件，两个入口都缩为 5 行启动文件）。
 
 ## 4. 题库内容、CDN 与域名
 
