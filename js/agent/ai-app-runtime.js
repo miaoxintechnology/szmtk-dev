@@ -60,7 +60,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.26';
+      var AI_VERSION = window.ZBAIVersion || '0.0.27';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -251,8 +251,10 @@
       // them after the keyboard/layout settles; outside click, Escape and choosing an action still
       // own dismissal. Re-anchoring in one rAF also avoids measuring intermediate keyboard frames.
       function repositionOpenPopovers() {
-        if (modelPickerPopover) positionModelPicker();
-        if (usagePopover) positionUsagePopover();
+        // model picker / usage UI were split into modules: query their live DOM/API instead of
+        // referencing the old pre-module local variables (which no longer exist in this closure).
+        if (document.getElementById('modelPickerPanel')) positionModelPicker();
+        if (usageUi.getPopover()) positionUsagePopover();
         if (workspacePickerMenu && !workspacePickerMenu.hidden) positionWorkspacePickerMenu();
         if (conversationMoreMenu && !conversationMoreMenu.hidden) positionConversationMoreMenu();
         if (workspaceActionsMenu && !workspaceActionsMenu.hidden) positionWorkspaceActionsMenu();

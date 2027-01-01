@@ -8,10 +8,21 @@
 index.html                    页面骨架
 style.css                     样式
 app.js                        题库页面极简启动入口（仅调用 js/app/bank-runtime.js）
-agent.html                    数之谜题库AI Agent（DSH 风格；对话 / 轨迹双视图；模型与四档思考强度；可读 v6 session log，可导出 ZIP）
-agent.css                        AI 页面样式（DSH 主题 token、完整页面与组件样式）
+agent.html                    数之谜题库AI Agent（对话 / 轨迹双视图；轨迹为原创“青墨手记”视觉；模型与四档思考强度；可读 v6 session log，可导出 ZIP）
+agent.css                        AI 页面样式入口（仅按顺序 @import ./css/agent/ 模块）
 agent.js                         AI 页面极简启动入口（仅调用 js/agent/ai-app-runtime.js）
 image-viewer.css              新版图片查看器样式
+css/
+  agent/
+    tokens.css                DSH 派生主题 token 与字体/尺寸变量
+    foundation.css            字体、基础全局与通用可聚焦样式
+    layout.css                侧栏、主壳与欢迎页布局
+    conversation.css          消息、Markdown、代码块与用量样式
+    composer.css              输入区、提问卡、模型选择器与弹出层
+    effort-slider.css         思考强度滑条
+    trajectory.css            轨迹页与原创“青墨手记”视觉
+    feedback.css              Toast、全局响应式与辅助提示
+    background.css            不可随意改动的题库同款背景与透明表面覆盖
 js/
   markdown.js                 共享 Markdown / KaTeX 渲染器（题库与 AI）
   agent/

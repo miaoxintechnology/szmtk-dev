@@ -1,0 +1,163 @@
+    /* ---------------- 题库同款背景（来源：题库 style.css / index.html） ---------------- */
+    :root {
+      --paper-bg: #f0f2f3;
+      --dot-minor: rgba(18, 60, 70, .105);
+      --dot-major: rgba(18, 60, 70, .20);
+      --curve-a: #1c6b76;
+      --curve-b: #b85f39;
+      --curve-c: #1c6b76;
+      --curve-dot: #145b65;
+      --formula-ink: rgba(23, 65, 73, .21);
+      --formula-hot: rgba(153, 72, 45, .27);
+      --math-serif: "Noto Serif SC", serif;
+    }
+    html[data-theme="dark"] {
+      --paper-bg: #111019;
+      --dot-minor: rgba(190, 175, 255, .075);
+      --dot-major: rgba(190, 175, 255, .15);
+      --curve-a: #b6a3ff;
+      --curve-b: #e9a87b;
+      --curve-c: #9b86ff;
+      --curve-dot: #ded2ff;
+      --formula-ink: rgba(196, 181, 253, .155);
+      --formula-hot: rgba(236, 172, 133, .21);
+    }
+    #math-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      background-color: var(--paper-bg);
+      background-image:
+        radial-gradient(circle at center, var(--dot-major) 1.35px, transparent 1.75px),
+        radial-gradient(circle at center, var(--dot-minor) 1px, transparent 1.4px);
+      background-size: 120px 120px, 24px 24px;
+      background-position: center center, center center;
+    }
+    #curve-canvas {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .bg-formula {
+      position: absolute;
+      z-index: 2;
+      color: var(--formula-ink);
+      font-family: var(--math-serif);
+      font-weight: 400;
+      line-height: 1.12;
+      letter-spacing: .005em;
+      white-space: nowrap;
+      user-select: none;
+      font-variant-numeric: lining-nums;
+      transform: translate3d(var(--fx, 0px), var(--fy, 0px), 0) rotate(calc(var(--rot, 0deg) + var(--ftilt, 0deg)));
+      will-change: transform;
+    }
+    .bg-formula .katex { display: block; color: inherit; font-size: 1em; }
+    .bg-formula .katex-display { margin: 0 !important; text-align: left; }
+    .f-euler { left: 8.6%; top: 32.7%; font-size: clamp(30px, 2.8vw, 46px); color: var(--formula-ink); --rot: -3deg; }
+    .f-gauss { left: 72.2%; top: 71.8%; font-size: clamp(20px, 2vw, 32px); --rot: 1.2deg; }
+    .f-wave { left: 2.6%; top: 11.6%; font-size: clamp(16px, 1.35vw, 21px); color: var(--formula-hot); --rot: -1.8deg; }
+    .f-pde { left: 49%; top: 7.4%; font-size: clamp(16px, 1.35vw, 21px); color: var(--formula-hot); --rot: 1.2deg; }
+    .f-pyth { left: 54.9%; top: 24%; font-size: clamp(18px, 1.55vw, 24px); --rot: 1.5deg; }
+    .f-taylor { left: 29.9%; top: 41.1%; font-size: clamp(18px, 1.5vw, 23px); --rot: -1.8deg; }
+    .f-ftc { left: 2.9%; top: 76.4%; font-size: clamp(18px, 1.5vw, 23px); --rot: .8deg; }
+    .f-deriv { left: 4.9%; top: 60%; font-size: clamp(18px, 1.5vw, 23px); --rot: -1deg; }
+    .f-fourier { left: 59%; top: 44.2%; font-size: clamp(15px, 1.25vw, 19px); --rot: 1.6deg; }
+    .f-binomial { left: 52.8%; top: 56.4%; font-size: clamp(15px, 1.25vw, 19px); --rot: -1.2deg; }
+    .f-limit { left: 78.1%; top: 7.5%; font-size: clamp(18px, 1.55vw, 24px); --rot: 1.5deg; }
+    .f-eulerchar { left: 36%; top: 10.2%; font-size: clamp(22px, 1.9vw, 29px); color: var(--formula-hot); --rot: -2deg; }
+    .f-contour { left: 82.5%; top: 56.2%; font-size: clamp(18px, 1.55vw, 24px); --rot: 1.4deg; }
+    .f-basel { left: 6.9%; top: 85.6%; font-size: clamp(20px, 2vw, 32px); --rot: -1.5deg; }
+
+    /* 让题库背景透过 AI 主区域和侧栏显示，同时保持文字可读 */
+    .app { position: relative; z-index: 1; }
+    .main {
+      background: var(--bg);
+      background: color-mix(in srgb, var(--bg) 22%, transparent);
+    }
+    .sidebar {
+      background: var(--sidebar-bg);
+      background: color-mix(in srgb, var(--sidebar-bg) 50%, transparent);
+      -webkit-backdrop-filter: blur(2.5px) saturate(1.03);
+      backdrop-filter: blur(2.5px) saturate(1.03);
+    }
+    @media (max-width: 860px) {
+      .sidebar { background: color-mix(in srgb, var(--sidebar-bg) 62%, transparent); }
+    }
+
+    /* AI 主界面透明表面：主区和侧栏透明之后，里面这些块仍各自铺了一整层实色，会把背景再挡住。
+       这里只降低填充色的强度，文字、图标、边框、阴影不动；每个百分比都是“原色保留多少”，
+       不是给整个元素加 opacity。上面的原声明留给不支持 color-mix 的旧内核兜底。 */
+
+    /* 正文里的阅读块：气泡、附件、代码、表格和提示卡要有区别，但都不能把纸面盖死。 */
+    .user-bubble { background: color-mix(in srgb, var(--bubble) 58%, transparent); }
+    .attachment { background: color-mix(in srgb, var(--surface) 58%, transparent); }
+    .attachment-mark { background: color-mix(in srgb, var(--surface-soft) 58%, transparent); }
+    .assistant-body code { background: color-mix(in srgb, var(--code-bg) 64%, transparent); }
+    .md-code-block { background: color-mix(in srgb, var(--dsw-alias-markdown-code-block) 58%, transparent); }
+    /* 顶栏叠在代码块上，两层会相乘；顶栏本身取低一些，合成后仍能看出下面的背景。 */
+    .md-code-bar { background: color-mix(in srgb, var(--dsw-alias-markdown-code-block-banner) 46%, transparent); }
+    .md-code-block .hljs-addition { background: color-mix(in srgb, var(--md-code-addition-bg) 58%, transparent); }
+    .md-code-block .hljs-deletion { background: color-mix(in srgb, var(--md-code-deletion-bg) 58%, transparent); }
+    .assistant-body mark { background: color-mix(in srgb, var(--blue-soft) 58%, transparent); }
+    .assistant-body th { background: color-mix(in srgb, var(--surface-soft) 58%, transparent); }
+    .hint-card { background: color-mix(in srgb, var(--blue-soft) 58%, transparent); }
+
+    /* 侧栏的小控件和浮层：按钮保留轻底色，弹层比正文块稍实一点，保证小字可读。 */
+    .new-chat { background: color-mix(in srgb, var(--elevated) 55%, transparent); }
+    .new-chat:hover { background: color-mix(in srgb, var(--elevated-hover) 55%, transparent); }
+    .workspace-search { background: color-mix(in srgb, var(--surface) 58%, transparent); }
+    .ai-font-input:focus { background: color-mix(in srgb, var(--surface) 48%, transparent); }
+    .view-options-menu,
+    .workspace-actions-menu,
+    .workspace-picker-menu,
+    .model-picker-popover,
+    .usage-popover {
+      background: color-mix(in srgb, var(--surface) 76%, transparent);
+    }
+    html[data-theme="dark"] .workspace-picker-menu,
+    html[data-theme="dark"] .model-picker-popover,
+    html[data-theme="dark"] .usage-popover {
+      background: color-mix(in srgb, var(--elevated) 76%, transparent);
+    }
+
+    /* 实色按钮和小浮件也不需要铺满：只降底色，图标/文字仍保持原来的不透明色。 */
+    .send-btn { background: color-mix(in srgb, var(--blue) 90%, transparent); }
+    .send-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--blue-hover) 90%, transparent); }
+    .back-to-bottom { background: color-mix(in srgb, var(--dsw-alias-button-floating-fill) 76%, transparent); }
+    .back-to-bottom:hover { background: color-mix(in srgb, var(--dsw-alias-button-floating-hover) 76%, transparent); }
+    .back-to-bank {
+      border-color: color-mix(in srgb, #1a6b76 86%, transparent);
+      background: color-mix(in srgb, #1a6b76 86%, transparent);
+    }
+    .back-to-bank:hover {
+      border-color: color-mix(in srgb, #124f58 86%, transparent);
+      background: color-mix(in srgb, #124f58 86%, transparent);
+    }
+    html[data-theme="dark"] .back-to-bank {
+      border-color: color-mix(in srgb, #7c3aed 86%, transparent);
+      background: color-mix(in srgb, #7c3aed 86%, transparent);
+    }
+    html[data-theme="dark"] .back-to-bank:hover {
+      border-color: color-mix(in srgb, #8b5cf6 86%, transparent);
+      background: color-mix(in srgb, #8b5cf6 86%, transparent);
+    }
+    .toast { background: color-mix(in srgb, var(--toast-bg) 86%, transparent); }
+    .trajectory-tag.is-error { background: color-mix(in srgb, #c94040 84%, transparent); }
+    html[data-theme="dark"] .trajectory-tag.is-error { background: color-mix(in srgb, #c94040 84%, transparent); }
+
+    @media print { #math-bg { display: none !important; } }
+
+    /* ---------------- 正文用仓库自带的 Noto Sans SC，代码保留等宽字体 ---------------- */
+    :root {
+      --dsh-font-family-text-default: "Noto Sans SC", sans-serif;
+    }
+    body {
+      --dsw-font-family: "Noto Sans SC", sans-serif;
+      --dsw-font-family-brand: "Noto Sans SC", sans-serif;
+    }

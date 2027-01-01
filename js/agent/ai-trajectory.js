@@ -749,6 +749,9 @@
         inspector.appendChild(empty);
         return inspector;
       }
+      // 纯样式挂钩：工具记录的标题使用等宽工具名排版，不改变选择、内容或行为。
+      inspector.classList.add('is-' + selectedRow.kind);
+      inspector.setAttribute('data-trajectory-kind', selectedRow.kind);
 
       var head = document.createElement('div');
       head.className = 'trajectory-inspector-head';
@@ -1466,11 +1469,14 @@
       var table = document.createElement('table');
       table.className = 'trajectory-table';
       table.setAttribute('aria-label', '轨迹事件表');
+      // CSS 以手记卡布局展示行；显式保留表格语义，供读屏与键盘用户识别。
+      table.setAttribute('role', 'table');
       renderedVisible.forEach(function (entry) {
         var turn = entry.turn;
         var collapsed = !!state.collapsedTurns[turn.turn];
         var group = document.createElement('tbody');
         group.className = 'trajectory-turn' + (collapsed ? ' is-collapsed' : '') + (turn.status === 'error' ? ' is-error-turn' : '');
+        group.setAttribute('role', 'rowgroup');
         group.setAttribute('data-trajectory-turn', String(turn.turn));
         var model = getAiModel(turn.model) || getAiModel(DEFAULT_AI_MODEL);
         var effort = getAiEffort(turn.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
@@ -1504,11 +1510,14 @@
         if (collapsed || !entry.rows.length) {
           var summaryRow = document.createElement('tr');
           summaryRow.className = 'trajectory-summary-row' + (turn.status === 'error' ? ' is-error-summary' : '');
+          summaryRow.setAttribute('role', 'row');
           var summaryEvent = document.createElement('td');
           summaryEvent.className = 'trajectory-event-cell';
+          summaryEvent.setAttribute('role', 'cell');
           appendTurnLabel(summaryEvent, false);
           var summaryContent = document.createElement('td');
           summaryContent.className = 'trajectory-content-cell';
+          summaryContent.setAttribute('role', 'cell');
           var summaryText = document.createElement('span');
           summaryText.className = 'trajectory-summary-text';
           summaryText.textContent = (entry.rows.length ? '… ' : '') + summaryParts.join(' · ');
@@ -1525,6 +1534,7 @@
           var selected = state.selectedRowId === row.id;
           var rowEl = document.createElement('tr');
           rowEl.className = 'trajectory-row is-' + row.kind + (rowIndex === 0 ? ' is-turn-start' : '') + (rowIndex === entry.rows.length - 1 ? ' is-turn-end' : '');
+          rowEl.setAttribute('role', 'row');
           rowEl.tabIndex = 0;
           rowEl.setAttribute('data-trajectory-row-id', row.id);
           rowEl.setAttribute('data-trajectory-focus-restore', 'row:' + row.id);
@@ -1538,6 +1548,7 @@
 
           var eventCell = document.createElement('td');
           eventCell.className = 'trajectory-event-cell';
+          eventCell.setAttribute('role', 'cell');
           if (rowIndex === 0) appendTurnLabel(eventCell, true);
           var kindSlot = document.createElement('span');
           kindSlot.className = 'trajectory-kind-slot';
@@ -1556,6 +1567,7 @@
 
           var contentCell = document.createElement('td');
           contentCell.className = 'trajectory-content-cell';
+          contentCell.setAttribute('role', 'cell');
           var preview = document.createElement('span');
           preview.className = 'trajectory-row-text';
           appendTrajectoryHighlighted(preview, row.preview, query);

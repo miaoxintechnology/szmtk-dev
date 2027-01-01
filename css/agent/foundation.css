@@ -1,0 +1,179 @@
+/* ===== AI 页面自定义样式（原先第二个内联 style） ===== */
+
+    /* 全页自包含黑体：字体文件随仓库提供，不从系统或网络加载。 */
+    @font-face {
+      font-family: "Noto Sans SC";
+      src: url("fonts/noto-sans-sc-chinese-simplified-400-normal.woff2") format("woff2");
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Ubuntu Mono";
+      src: url("fonts/ubuntu-mono-latin-400-normal.woff2") format("woff2");
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+    }
+    :root {
+      color-scheme: light;
+      --bg: #ffffff;
+      --sidebar-bg: #f9fafb;
+      --surface: #ffffff;
+      --surface-soft: #f4f6f9;
+      --text: #0f1115;
+      --text-2: #484b50;
+      --text-3: #707680;
+      --text-4: #9aa0a8;
+      --line: rgba(15, 17, 21, .10);
+      --line-soft: rgba(15, 17, 21, .065);
+      --hover: rgba(38, 49, 72, .06);
+      --active: rgba(38, 49, 72, .085);
+      --blue: #4176e6;
+      --blue-hover: #5686fe;
+      --blue-soft: #edf3fe;
+      --blue-border: #d5e3ff;
+      --selection: rgba(65, 118, 230, .16);
+      --bubble: #edf3fe;
+      --elevated: #ffffff;
+      --elevated-hover: #f5f6f8;
+      --wordmark-inverted: #ffffff;
+      --shadow-card: 0 0 0 1px rgba(15, 23, 42, .07), 0 10px 30px rgba(15, 23, 42, .08);
+      --shadow-sidebar: 0 16px 44px rgba(15, 23, 42, .16);
+      --mark: #1a6b76;
+      --amber: #a65b06;
+      --amber-soft: rgba(245, 158, 11, .14);
+      --warn: #c93d3d;
+      --warn-soft: rgba(217, 68, 68, .12);
+      --trajectory-error-block: #d94b4b;
+      --code-bg: #f1f4f8;
+      --toast-bg: #0f1115;
+      --toast-text: #ffffff;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-xl: 20px;
+      --radius-panel: 28px;
+      --ease: cubic-bezier(.4, 0, .2, 1);
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #151517;
+      --sidebar-bg: #1b1b1c;
+      --surface: #2c2c2e;
+      --surface-soft: #242528;
+      --text: #f3f4f6;
+      --text-2: #c7cad0;
+      --text-3: #9b9fa7;
+      --text-4: #747981;
+      --line: rgba(255, 255, 255, .13);
+      --line-soft: rgba(255, 255, 255, .075);
+      --hover: rgba(255, 255, 255, .07);
+      --active: rgba(255, 255, 255, .10);
+      --blue: #7aaaff;
+      --blue-hover: #92b9ff;
+      --bubble: #2c2c2e;
+      --elevated: #2e2e31;
+      --elevated-hover: #36363a;
+      --wordmark-inverted: #151517;
+      --blue-soft: #202d46;
+      --blue-border: #354b77;
+      --selection: rgba(86, 134, 254, .28);
+      --shadow-card: 0 0 0 1px rgba(255, 255, 255, .09), 0 12px 34px rgba(0, 0, 0, .35);
+      --shadow-sidebar: 0 16px 44px rgba(0, 0, 0, .48);
+      --mark: #8bd8dc;
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, .16);
+      --warn: #ff8a8a;
+      --warn-soft: rgba(255, 120, 120, .15);
+      --trajectory-error-block: #ef5350;
+      --code-bg: #22252b;
+      --toast-bg: #f4f5f6;
+      --toast-text: #151517;
+    }
+
+    /* 将本页自定义属性指向从 DSH 提取的原始设计 token。 */
+    body {
+      --bg: var(--dsw-alias-bg-base);
+      --sidebar-bg: var(--dsw-specific-sidebar-fill);
+      --surface: var(--dsw-specific-input-major);
+      --surface-soft: var(--dsw-alias-markdown-code-block);
+      --text: var(--dsw-alias-label-primary);
+      --text-2: var(--dsw-alias-label-secondary);
+      --text-3: var(--dsw-alias-label-tertiary);
+      --text-4: var(--dsw-alias-label-caption);
+      --line: var(--dsw-alias-border-l3);
+      --line-soft: var(--dsw-alias-border-l1);
+      --hover: var(--dsw-alias-interactive-bg-hover);
+      --active: var(--dsw-alias-interactive-bg-active);
+      --blue: var(--dsw-alias-button-info-fill);
+      --blue-hover: var(--dsw-alias-button-info-hover);
+      --blue-soft: var(--dsw-alias-state-business-tertiary);
+      --blue-border: var(--dsw-alias-border-l3);
+      --bubble: var(--dsw-specific-bubble);
+      --elevated: var(--dsw-alias-button-elevated-fill);
+      --elevated-hover: var(--dsw-alias-button-floating-hover);
+      --code-bg: var(--dsw-alias-markdown-inline-code);
+    }
+
+    /* 深色模式只把原来绿色、青绿色的品牌色改为紫色；原蓝色交互强调保持蓝色。 */
+    html[data-theme="dark"] body {
+      --mark: #d8b4fe;
+    }
+    html[data-theme="dark"] .back-to-bank { border-color: #7c3aed; background: #7c3aed; color: #fbf9ff; }
+    html[data-theme="dark"] .back-to-bank:hover { border-color: #8b5cf6; background: #8b5cf6; color: #ffffff; }
+    html[data-theme="dark"] .back-to-bank:focus-visible { outline-color: #b9a1ff; }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--dsw-font-family);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    button, textarea { font: inherit; }
+    button { color: inherit; }
+    ::selection { background: var(--selection); }
+    [hidden] { display: none !important; }
+
+    .app { position: relative; display: flex; width: 100%; height: 100%; min-width: 0; --ai-sidebar-width: 280px; --ai-font-scale: 1; --ai-font-inverse: 1; }
+    .icon {
+      display: block;
+      width: 18px;
+      height: 18px;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .icon-sm { width: 16px; height: 16px; }
+    .icon-btn {
+      display: inline-grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: background-color .14s ease, color .14s ease;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--text); }
+    .icon-btn:focus-visible,
+    .sidebar button:focus-visible,
+    .composer-host button:focus-visible,
+    .session:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }

@@ -1,7 +1,7 @@
 {
   "name": "shuzhimi-tiku",
   "version": "0.10.1",
-  "aiVersion": "0.0.26",
+  "aiVersion": "0.0.27",
   "private": true,
   "scripts": {
     "start": "node serve.mjs"

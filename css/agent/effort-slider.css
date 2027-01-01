@@ -1,0 +1,142 @@
+    /* Codex-style effort slider adapted from dsh-codex-effort-slider 2.0.7
+       (MIT, Copyright (c) 2026 dsh-codex-effort-slider contributors):
+       layered visual clipping, blue-violet gradient, 22 deterministic stars and knob motion. */
+    .ces-slider-root {
+      position: relative;
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      min-width: 0;
+      --ces-glow: 168, 85, 247;
+      --ces-accent: var(--blue);
+    }
+    .ces-track {
+      position: relative;
+      box-sizing: border-box;
+      height: 28px;
+      margin-top: 2px;
+      border-radius: 999px;
+      background: var(--line-soft);
+      cursor: pointer;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      outline: none;
+    }
+    .ces-track:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    .ces-slider-root[data-busy="1"] .ces-track { cursor: default; opacity: .62; }
+    .ces-visuals {
+      position: absolute;
+      inset: 0;
+      height: 100%;
+      clip-path: inset(0 calc(100% - var(--ces-fill-edge, 14px)) 0 0);
+      pointer-events: none;
+    }
+    .ces-fill {
+      position: absolute;
+      inset: 0;
+      border-radius: 14px 0 0 14px;
+      background-size: var(--ces-fill-edge, 14px) 100%;
+      background-repeat: no-repeat;
+    }
+    .ces-tick {
+      position: absolute;
+      top: 50%;
+      width: 3px;
+      height: 3px;
+      margin: -1.5px 0 0 -1.5px;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--text) 26%, transparent);
+      pointer-events: none;
+    }
+    .ces-tick[data-on="1"] { background: rgba(255,255,255,.55); }
+    .ces-knob-motion { position: absolute; top: 0; bottom: 0; left: 14px; right: 14px; pointer-events: none; }
+    .ces-knob {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 5px rgba(0,0,0,.34), 0 0 0 .5px rgba(0,0,0,.06);
+      pointer-events: none;
+    }
+    .ces-slider-root[data-energy="1"] .ces-track { box-shadow: 0 0 calc(var(--ces-energy,0) * 16px) rgba(var(--ces-glow),.5); }
+    .ces-slider-root[data-energy="0"] .ces-star,
+    .ces-slider-root[data-energy="0"] .ces-energy__sweep { animation-play-state: paused; }
+    .ces-energy {
+      position: absolute;
+      inset: 0;
+      border-radius: 14px 0 0 14px;
+      overflow: hidden;
+      opacity: var(--ces-energy,0);
+      transition: opacity .2s ease;
+      background-image: linear-gradient(90deg,#3b1178 0%,#6d28d9 30%,#9333ea 62%,#c084fc 100%);
+      background-size: var(--ces-fill-edge, 14px) 100%;
+      background-repeat: no-repeat;
+    }
+    .ces-energy__sweep {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(100deg,transparent 18%,rgba(255,255,255,.30) 50%,transparent 82%);
+      transform: translateX(100%);
+      animation: ces-sweep 2.4s linear infinite;
+    }
+    .ces-stars {
+      position: absolute;
+      inset: 0;
+      border-radius: 14px 0 0 14px;
+      overflow: hidden;
+      transition: opacity .2s ease;
+    }
+    .ces-star {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 3px;
+      margin-top: -1.5px;
+      pointer-events: none;
+      animation-name: ces-star-sweep;
+      animation-timing-function: linear;
+      animation-iteration-count: infinite;
+    }
+    .ces-star__dot {
+      position: absolute;
+      left: 100%;
+      top: 0;
+      width: 3px;
+      height: 3px;
+      margin-left: -1.5px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 0 4px rgba(255,255,255,.85);
+      opacity: 0;
+      transform: scale(var(--ces-b,1));
+      transition: opacity .14s linear;
+    }
+    html[data-theme="dark"] .ces-star__dot { background: #f5f3ff; box-shadow: 0 0 5px rgba(216,180,254,.95); }
+    .ces-burst-plane { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+    .ces-burst { position: absolute; left: var(--ces-live-knob, 14px); margin-left: -14px; top: 50%; }
+    .ces-burst i {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      margin: -3px;
+      background: radial-gradient(circle,#fffef4 20%,#ffdf99 55%,#ffb961 100%);
+      clip-path: polygon(50% 0,61% 37%,100% 50%,61% 61%,50% 100%,39% 61%,0 50%,39% 37%);
+      opacity: 0;
+    }
+    .ces-burst i:nth-child(3) { width: 8px; height: 8px; margin: -4px; }
+    @keyframes ces-star-sweep {
+      0% { transform: translate3d(0,0,0); opacity: 0; }
+      6% { opacity: 1; }
+      94% { opacity: 1; }
+      100% { transform: translate3d(-100%,0,0); opacity: 0; }
+    }
+    @keyframes ces-sweep { 0% { transform: translateX(100%); } 100% { transform: translateX(-100%); } }
+    @media (prefers-reduced-motion: reduce) { .ces-energy { transition: none; } .ces-energy__sweep { display: none; } }
+    @media (prefers-reduced-motion: reduce) {
+      .effort-fill { transition: none; }
+    }
