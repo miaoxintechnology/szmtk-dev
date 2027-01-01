@@ -55,7 +55,7 @@
       var modelPickerBtn = document.getElementById('modelPickerBtn');
       var trajectoryView = document.getElementById('trajectoryView');
       var sessionTabs = Array.prototype.slice.call(document.querySelectorAll('[data-view-tab]'));
-      var AI_VERSION = window.ZBAIVersion || '0.0.22';
+      var AI_VERSION = window.ZBAIVersion || '0.0.23';
       // 打包后给外部工具/人看的说明，不是内部状态。TextEncoder 不写 BOM，也不会自己补换行，
       // 所以这里的文案要保持单行；要改措辞时连同导出格式说明一起改。
       var AI_SESSION_LOG_TIPS = '💡提示：本日志是数之谜题库AI Agent会话日志v6，不是标准DSH会话日志，仅形式相似，无法兼容。';
@@ -197,9 +197,6 @@
         && typeof window.fetch === 'function'
         && typeof window.URL !== 'undefined'
         && typeof window.URL.createObjectURL === 'function';
-      var usagePopover = null;
-      var usagePopoverTrigger = null;
-      var modelPickerPopover = null;
       var activeSessionView = 'chat';
       var TRAJECTORY_JSON_CHILD_BATCH = 40;
       var AI_MESSAGE_RENDER_BATCH = 20;
@@ -546,357 +543,64 @@
         } catch (error) {}
       }
 
-      var chatWidthDrag = null;
-      var chatWidthResizeObserver = null;
-
-      // 与 DSH ConversationWidthControls 相同的解析规则：未手动调过时随列宽自适应
-      // （64%，下限 680、上限 880）；手动值限制在 640 与「列宽 - 176」之间。
-      function resolveChatContentWidth(columnWidth, preference) {
-        var max = Math.max(CHAT_CONTENT_WIDTH_MIN, columnWidth - CHAT_CONTENT_EDGE_BUDGET);
-        if (typeof preference === 'number' && Number.isFinite(preference)) {
-          return Math.min(Math.max(preference, CHAT_CONTENT_WIDTH_MIN), max);
-        }
-        return Math.max(CHAT_CONTENT_DEFAULT_MIN, Math.min(columnWidth * 0.64, CHAT_CONTENT_DEFAULT_MAX));
-      }
-
-      function publishChatContentWidth(width) {
-        main.style.setProperty('--ai-chat-content-width', width + 'px');
-        // 与 DSH 手柄几何一致：两侧留白容不下 24px 留白 + 拖动带 + 24px 安全区时，
-        // 手柄等于不存在。显式 display:none 可避免零宽手柄的发光伪元素把页面撑出横向滚动。
-        var stripWidth = (main.clientWidth - width) / 2 - 24 - 24;
-        conversationWidthHandles.forEach(function (handle) {
-          handle.toggleAttribute('data-unavailable', stripWidth <= 0);
-        });
-      }
-
-      function syncChatContentWidth() {
-        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, aiPreferences.conversationContentWidth));
-      }
-
-      function refreshChatContentWidth() {
-        var preference = chatWidthDrag ? chatWidthDrag.width : aiPreferences.conversationContentWidth;
-        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, preference));
-      }
-
-      function applyChatWidthPointer(event) {
-        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
-        var handle = chatWidthDrag.handle;
-        if (typeof event.clientY === 'number' && Number.isFinite(event.clientY)) {
-          var box = handle.getBoundingClientRect();
-          var pointerY = Math.max(0, Math.min(box.height, event.clientY - box.top));
-          handle.style.setProperty('--ai-width-handle-pointer-y', pointerY + 'px');
-        }
-        if (typeof event.clientX === 'number' && Number.isFinite(event.clientX)) {
-          var dx = event.clientX - chatWidthDrag.appliedX;
-          if (dx !== 0) {
-            chatWidthDrag.appliedX = event.clientX;
-            var outward = chatWidthDrag.side === 'right' ? dx : -dx;
-            // 居中列向两侧同时增长：向外移动 dx，内容宽变化 2dx。
-            chatWidthDrag.width += outward * 2;
-          }
-        }
-        publishChatContentWidth(resolveChatContentWidth(main.clientWidth, chatWidthDrag.width));
-      }
-
-      function beginChatWidthDrag(event) {
-        if (event.button !== 0 || event.isPrimary === false || chatWidthDrag) return;
-        if (main.getAttribute('data-view') !== 'chat' || main.getAttribute('data-conversation-view') !== 'chat') return;
-        var handle = event.currentTarget;
-        var side = handle.getAttribute('data-side');
-        if (side !== 'left' && side !== 'right') return;
-        event.preventDefault();
-        chatWidthDrag = {
-          pointerId: event.pointerId,
-          handle: handle,
-          side: side,
-          originX: event.clientX,
-          appliedX: event.clientX,
-          width: resolveChatContentWidth(main.clientWidth, aiPreferences.conversationContentWidth)
-        };
-        handle.setAttribute('data-dragging', '');
-        document.body.classList.add('chat-width-resizing');
-        try { handle.setPointerCapture(event.pointerId); } catch (error) {}
-        applyChatWidthPointer(event);
-      }
-
-      function moveChatWidthDrag(event) {
-        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
-        if (event.cancelable) event.preventDefault();
-        applyChatWidthPointer(event);
-      }
-
-      function endChatWidthDrag(event) {
-        if (!chatWidthDrag || event.pointerId !== chatWidthDrag.pointerId) return;
-        // 用抬指坐标结算最后一段位移；只按下不移动时不覆盖已有偏好。
-        applyChatWidthPointer(event);
-        var drag = chatWidthDrag;
-        chatWidthDrag = null;
-        drag.handle.removeAttribute('data-dragging');
-        document.body.classList.remove('chat-width-resizing');
-        try {
-          if (drag.handle.hasPointerCapture(event.pointerId)) drag.handle.releasePointerCapture(event.pointerId);
-        } catch (error) {}
-        if (event.clientX !== drag.originX) {
-          aiPreferences.conversationContentWidth = resolveChatContentWidth(main.clientWidth, drag.width);
-          saveAiPreferences();
-        }
-        syncChatContentWidth();
-      }
-
-      function cancelChatWidthDrag(event) {
-        if (!chatWidthDrag) return;
-        if (event && typeof event.pointerId === 'number' && event.pointerId !== chatWidthDrag.pointerId) return;
-        var drag = chatWidthDrag;
-        chatWidthDrag = null;
-        drag.handle.removeAttribute('data-dragging');
-        document.body.classList.remove('chat-width-resizing');
-        try {
-          if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
-        } catch (error) {}
-        // 取消/失去捕获时放弃未提交的宽度，恢复已保存偏好解析出的显示值。
-        syncChatContentWidth();
-      }
-
-      function forwardChatWidthWheel(event) {
-        if (event.ctrlKey || event.deltaY === 0) return;
-        var delta = event.deltaY;
-        if (event.deltaMode === 1) {
-          var lineHeight = parseFloat(window.getComputedStyle(conversationScroll).lineHeight);
-          delta *= Number.isFinite(lineHeight) ? lineHeight : 16;
-        } else if (event.deltaMode === 2) {
-          delta *= conversationScroll.clientHeight;
-        }
-        if (!delta) return;
-        event.preventDefault();
-        conversationScroll.scrollBy({ top: delta });
-      }
-
-      function initConversationWidthControls() {
-        syncChatContentWidth();
-        conversationWidthHandles.forEach(function (handle) {
-          handle.addEventListener('pointerdown', beginChatWidthDrag);
-          handle.addEventListener('lostpointercapture', cancelChatWidthDrag);
-          handle.addEventListener('wheel', forwardChatWidthWheel, { passive: false });
-        });
-        window.addEventListener('pointermove', moveChatWidthDrag);
-        window.addEventListener('pointerup', endChatWidthDrag);
-        window.addEventListener('pointercancel', cancelChatWidthDrag);
-        window.addEventListener('blur', function () { cancelChatWidthDrag(); });
-        window.addEventListener('resize', refreshChatContentWidth);
-        if (typeof ResizeObserver === 'function') {
-          chatWidthResizeObserver = new ResizeObserver(function () { refreshChatContentWidth(); });
-          chatWidthResizeObserver.observe(main);
-        }
-      }
-
-      var sidebarWidthDrag = null;
-
-      function resolveSidebarWidth(value) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return SIDEBAR_WIDTH_DEFAULT;
-        return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(value)));
-      }
-
-      function publishSidebarWidth(value) {
-        var resolved = resolveSidebarWidth(value);
-        if (appShell) appShell.style.setProperty('--ai-sidebar-width', resolved + 'px');
-        if (sidebarResizeHandle) {
-          sidebarResizeHandle.setAttribute('aria-valuemin', String(SIDEBAR_WIDTH_MIN));
-          sidebarResizeHandle.setAttribute('aria-valuemax', String(SIDEBAR_WIDTH_MAX));
-          sidebarResizeHandle.setAttribute('aria-valuenow', String(resolved));
-        }
-        return resolved;
-      }
-
-      function syncSidebarWidth() {
-        return publishSidebarWidth(aiPreferences.sidebarWidth);
-      }
-
-      function beginSidebarWidthDrag(event) {
-        if (event.button !== 0 || event.isPrimary === false || sidebarWidthDrag) return;
-        if (!sidebarElement || smallScreen.matches || document.body.classList.contains('sidebar-collapsed')) return;
-        event.preventDefault();
-        var startWidth = sidebarElement.getBoundingClientRect().width;
-        sidebarWidthDrag = {
-          pointerId: event.pointerId,
-          handle: event.currentTarget,
-          startX: event.clientX,
-          startWidth: startWidth,
-          width: resolveSidebarWidth(startWidth)
-        };
-        event.currentTarget.setAttribute('data-dragging', '');
-        document.body.classList.add('sidebar-width-resizing');
-        try { event.currentTarget.setPointerCapture(event.pointerId); } catch (error) {}
-        publishSidebarWidth(sidebarWidthDrag.width);
-      }
-
-      function applySidebarWidthPointer(drag, event) {
-        if (typeof event.clientX !== 'number' || !Number.isFinite(event.clientX)) return drag.width;
-        drag.width = resolveSidebarWidth(drag.startWidth + event.clientX - drag.startX);
-        publishSidebarWidth(drag.width);
-        return drag.width;
-      }
-
-      function moveSidebarWidthDrag(event) {
-        if (!sidebarWidthDrag || event.pointerId !== sidebarWidthDrag.pointerId) return;
-        if (event.cancelable) event.preventDefault();
-        applySidebarWidthPointer(sidebarWidthDrag, event);
-      }
-
-      function endSidebarWidthDrag(event) {
-        if (!sidebarWidthDrag || event.pointerId !== sidebarWidthDrag.pointerId) return;
-        var drag = sidebarWidthDrag;
-        applySidebarWidthPointer(drag, event);
-        sidebarWidthDrag = null;
-        drag.handle.removeAttribute('data-dragging');
-        document.body.classList.remove('sidebar-width-resizing');
-        try {
-          if (drag.handle.hasPointerCapture(event.pointerId)) drag.handle.releasePointerCapture(event.pointerId);
-        } catch (error) {}
-        if (event.clientX !== drag.startX) {
-          aiPreferences.sidebarWidth = drag.width;
-          saveAiPreferences();
-        }
-        syncSidebarWidth();
-      }
-
-      function cancelSidebarWidthDrag(event) {
-        if (!sidebarWidthDrag) return;
-        if (event && typeof event.pointerId === 'number' && event.pointerId !== sidebarWidthDrag.pointerId) return;
-        var drag = sidebarWidthDrag;
-        sidebarWidthDrag = null;
-        drag.handle.removeAttribute('data-dragging');
-        document.body.classList.remove('sidebar-width-resizing');
-        try {
-          if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
-        } catch (error) {}
-        syncSidebarWidth();
-      }
-
-      function adjustSidebarWidthByKeyboard(event) {
-        if (!sidebarResizeHandle || smallScreen.matches || document.body.classList.contains('sidebar-collapsed')) return;
-        var step = event.shiftKey ? 16 : 8;
-        var current = resolveSidebarWidth(aiPreferences.sidebarWidth);
-        var next = current;
-        if (event.key === 'ArrowLeft') next = current - step;
-        else if (event.key === 'ArrowRight') next = current + step;
-        else if (event.key === 'Home') next = SIDEBAR_WIDTH_MIN;
-        else if (event.key === 'End') next = SIDEBAR_WIDTH_MAX;
-        else return;
-        event.preventDefault();
-        next = resolveSidebarWidth(next);
-        if (next === current) return;
-        aiPreferences.sidebarWidth = next;
-        publishSidebarWidth(next);
-        saveAiPreferences();
-      }
-
-      function initSidebarWidthControls() {
-        syncSidebarWidth();
-        if (!sidebarResizeHandle) return;
-        sidebarResizeHandle.addEventListener('pointerdown', beginSidebarWidthDrag);
-        sidebarResizeHandle.addEventListener('lostpointercapture', cancelSidebarWidthDrag);
-        sidebarResizeHandle.addEventListener('keydown', adjustSidebarWidthByKeyboard);
-        window.addEventListener('pointermove', moveSidebarWidthDrag);
-        window.addEventListener('pointerup', endSidebarWidthDrag);
-        window.addEventListener('pointercancel', cancelSidebarWidthDrag);
-        window.addEventListener('blur', function () { cancelSidebarWidthDrag(); });
-      }
-
-      function resolveAiFontSize(value) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return AI_FONT_SIZE_DEFAULT;
-        return Math.min(AI_FONT_SIZE_MAX, Math.max(AI_FONT_SIZE_MIN, Math.round(value)));
-      }
-
-      function publishAiFontSize(value) {
-        var resolved = resolveAiFontSize(value);
-        if (appShell) {
-          var scale = resolved / 100;
-          appShell.style.setProperty('--ai-font-scale', String(scale));
-          appShell.style.setProperty('--ai-font-inverse', String(1 / scale));
-        }
-        if (aiFontInput) aiFontInput.value = String(resolved);
-        if (aiFontDown) aiFontDown.disabled = resolved <= AI_FONT_SIZE_MIN;
-        if (aiFontUp) aiFontUp.disabled = resolved >= AI_FONT_SIZE_MAX;
-        return resolved;
-      }
-
-      function syncAiFontSize() {
-        return publishAiFontSize(aiPreferences.fontSize);
-      }
-
-      function setAiFontSize(value) {
-        var resolved = resolveAiFontSize(value);
-        var wasNearBottom = isNearBottom();
-        aiPreferences.fontSize = resolved;
-        publishAiFontSize(resolved);
-        saveAiPreferences();
-        if (wasNearBottom) {
-          scrollToBottom();
-          requestAnimationFrame(function () { scrollToBottom(); });
-        } else {
-          updateBackToBottomButton();
-        }
-      }
-
-      function setAiFontSizeValue(value) {
-        var raw = String(value == null ? '' : value).trim();
-        var number = Number(raw);
-        if (!raw || !Number.isFinite(number)) {
-          publishAiFontSize(aiPreferences.fontSize);
-          return;
-        }
-        setAiFontSize(number);
-      }
-
-      function stepAiFontSize(delta) {
-        var base = resolveAiFontSize(aiPreferences.fontSize);
-        if (aiFontInput) {
-          // The buttons keep focus in the number field, so its typed value has not gone through
-          // change/blur yet. Step from what is visibly in the field, not from the older saved value.
-          var raw = aiFontInput.value.trim();
-          var number = Number(raw);
-          if (raw && Number.isFinite(number)) base = resolveAiFontSize(number);
-        }
-        setAiFontSize(base + delta);
-      }
-
-      function initAiFontSizeControl() {
-        syncAiFontSize();
-        // A mouse/touch press on these buttons must not blur the number field. Otherwise the
-        // soft keyboard closes and the menu moves between pointerdown and pointerup, so the
-        // click can be lost (or the keyboard keeps bouncing on every +/−). Keyboard users still
-        // reach both buttons normally; only a pointer press suppresses focus transfer.
-        [aiFontDown, aiFontUp].forEach(function (button) {
-          if (!button) return;
-          button.addEventListener('mousedown', function (event) { event.preventDefault(); });
-        });
-        if (aiFontDown) aiFontDown.addEventListener('click', function (event) {
-          event.stopPropagation();
-          stepAiFontSize(-AI_FONT_SIZE_STEP);
-        });
-        if (aiFontUp) aiFontUp.addEventListener('click', function (event) {
-          event.stopPropagation();
-          stepAiFontSize(AI_FONT_SIZE_STEP);
-        });
-        if (aiFontInput) {
-          aiFontInput.addEventListener('change', function (event) {
-            if (isImeComposing(event)) return;
-            setAiFontSizeValue(this.value);
-          });
-          aiFontInput.addEventListener('keydown', function (event) {
-            event.stopPropagation();
-            if (isImeComposing(event)) return;
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              setAiFontSizeValue(this.value);
-              this.blur();
-            } else if (event.key === 'Escape') {
-              this.value = String(resolveAiFontSize(aiPreferences.fontSize));
-              this.blur();
-            }
-          });
-        }
-      }
+      var layoutApi = window.ZBAILayoutControls.create({
+        AI_FONT_SIZE_DEFAULT: AI_FONT_SIZE_DEFAULT,
+        AI_FONT_SIZE_MAX: AI_FONT_SIZE_MAX,
+        AI_FONT_SIZE_MIN: AI_FONT_SIZE_MIN,
+        AI_FONT_SIZE_STEP: AI_FONT_SIZE_STEP,
+        CHAT_CONTENT_DEFAULT_MAX: CHAT_CONTENT_DEFAULT_MAX,
+        CHAT_CONTENT_DEFAULT_MIN: CHAT_CONTENT_DEFAULT_MIN,
+        CHAT_CONTENT_EDGE_BUDGET: CHAT_CONTENT_EDGE_BUDGET,
+        CHAT_CONTENT_WIDTH_MIN: CHAT_CONTENT_WIDTH_MIN,
+        SIDEBAR_WIDTH_DEFAULT: SIDEBAR_WIDTH_DEFAULT,
+        SIDEBAR_WIDTH_MAX: SIDEBAR_WIDTH_MAX,
+        SIDEBAR_WIDTH_MIN: SIDEBAR_WIDTH_MIN,
+        aiFontDown: aiFontDown,
+        aiFontInput: aiFontInput,
+        aiFontUp: aiFontUp,
+        aiPreferences: aiPreferences,
+        appShell: appShell,
+        chat: chat,
+        conversationScroll: conversationScroll,
+        conversationWidthHandles: conversationWidthHandles,
+        isImeComposing: isImeComposing,
+        isNearBottom: isNearBottom,
+        main: main,
+        saveAiPreferences: saveAiPreferences,
+        scrollToBottom: scrollToBottom,
+        sidebarElement: sidebarElement,
+        sidebarResizeHandle: sidebarResizeHandle,
+        updateBackToBottomButton: updateBackToBottomButton,
+        getSmallScreen: function () { return smallScreen; }
+      });
+      var resolveChatContentWidth = layoutApi.resolveChatContentWidth;
+      var publishChatContentWidth = layoutApi.publishChatContentWidth;
+      var syncChatContentWidth = layoutApi.syncChatContentWidth;
+      var refreshChatContentWidth = layoutApi.refreshChatContentWidth;
+      var applyChatWidthPointer = layoutApi.applyChatWidthPointer;
+      var beginChatWidthDrag = layoutApi.beginChatWidthDrag;
+      var moveChatWidthDrag = layoutApi.moveChatWidthDrag;
+      var endChatWidthDrag = layoutApi.endChatWidthDrag;
+      var cancelChatWidthDrag = layoutApi.cancelChatWidthDrag;
+      var forwardChatWidthWheel = layoutApi.forwardChatWidthWheel;
+      var initConversationWidthControls = layoutApi.initConversationWidthControls;
+      var resolveSidebarWidth = layoutApi.resolveSidebarWidth;
+      var publishSidebarWidth = layoutApi.publishSidebarWidth;
+      var syncSidebarWidth = layoutApi.syncSidebarWidth;
+      var beginSidebarWidthDrag = layoutApi.beginSidebarWidthDrag;
+      var applySidebarWidthPointer = layoutApi.applySidebarWidthPointer;
+      var moveSidebarWidthDrag = layoutApi.moveSidebarWidthDrag;
+      var endSidebarWidthDrag = layoutApi.endSidebarWidthDrag;
+      var cancelSidebarWidthDrag = layoutApi.cancelSidebarWidthDrag;
+      var adjustSidebarWidthByKeyboard = layoutApi.adjustSidebarWidthByKeyboard;
+      var initSidebarWidthControls = layoutApi.initSidebarWidthControls;
+      var resolveAiFontSize = layoutApi.resolveAiFontSize;
+      var publishAiFontSize = layoutApi.publishAiFontSize;
+      var syncAiFontSize = layoutApi.syncAiFontSize;
+      var setAiFontSize = layoutApi.setAiFontSize;
+      var setAiFontSizeValue = layoutApi.setAiFontSizeValue;
+      var stepAiFontSize = layoutApi.stepAiFontSize;
+      var initAiFontSizeControl = layoutApi.initAiFontSizeControl;
 
       function buildAIRequestOptions(modelId, reasoningEffort) {
         var options = {
@@ -2341,503 +2045,46 @@
         }
       }
 
-      function positionUsagePopover() {
-        if (!usagePopover || !usagePopoverTrigger) return;
-        var triggerRect = usagePopoverTrigger.getBoundingClientRect();
-        var width = usagePopover.offsetWidth;
-        var height = usagePopover.offsetHeight;
-        var gutter = 8;
-        var left = Math.max(gutter, Math.min(triggerRect.left, window.innerWidth - width - gutter));
-        var top = triggerRect.top - height - 8;
-        if (top < gutter) top = triggerRect.bottom + 8;
-        if (top + height > window.innerHeight - gutter) top = Math.max(gutter, window.innerHeight - height - gutter);
-        usagePopover.style.left = Math.round(left) + 'px';
-        usagePopover.style.top = Math.round(top) + 'px';
-      }
-
-      function closeUsagePopover(restoreFocus) {
-        if (!usagePopover) return;
-        var trigger = usagePopoverTrigger;
-        usagePopover.remove();
-        usagePopover = null;
-        usagePopoverTrigger = null;
-        if (trigger) {
-          trigger.setAttribute('aria-expanded', 'false');
-          if (restoreFocus && trigger.isConnected) trigger.focus();
-        }
-      }
-
-      function appendUsageDetail(details, label, value, reasoning) {
-        var term = document.createElement('dt');
-        term.textContent = label;
-        var description = document.createElement('dd');
-        description.textContent = value;
-        if (reasoning) {
-          var reasoningNote = document.createElement('span');
-          reasoningNote.className = 'usage-reasoning';
-          reasoningNote.textContent = '（其中推理 ' + reasoning + ' tok）';
-          description.appendChild(reasoningNote);
-        }
-        details.appendChild(term);
-        details.appendChild(description);
-      }
-
-      function openUsagePopover(trigger, usage) {
-        closeUsagePopover(false);
-        closeModelPicker(false);
-        closeWorkspacePicker(false);
-        var total = usageTotalTokens(usage);
-        var panel = document.createElement('div');
-        panel.className = 'usage-popover';
-        panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '本轮用量');
-        panel.tabIndex = -1;
-        var title = document.createElement('div');
-        title.className = 'usage-title';
-        var titleLabel = document.createElement('span');
-        titleLabel.className = 'usage-title-label';
-        titleLabel.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-database"/></svg><span>本轮用量</span>';
-        var titleTotal = document.createElement('span');
-        titleTotal.className = 'usage-title-total';
-        titleTotal.textContent = formatExactTokens(total) + ' tok';
-        title.appendChild(titleLabel);
-        title.appendChild(titleTotal);
-        var rule = document.createElement('div');
-        rule.className = 'usage-title-rule';
-        rule.setAttribute('aria-hidden', 'true');
-        var details = document.createElement('dl');
-        details.className = 'usage-details';
-        details.setAttribute('data-turn-usage-details', '');
-        var input = typeof usage.inputTokens === 'number' ? usage.inputTokens : null;
-        var output = typeof usage.outputTokens === 'number' ? usage.outputTokens : null;
-        var cacheReadKnown = typeof usage.cacheReadTokens === 'number';
-        var cacheRead = cacheReadKnown ? usage.cacheReadTokens : 0;
-        var cacheWrite = usage.cacheWriteTokens || 0;
-        var reasoning = usage.reasoningTokens || 0;
-        var cachePercent = cacheReadKnown && input !== null ? formatCacheHitPercent(cacheRead, input + cacheRead + cacheWrite) : null;
-        if (cachePercent !== null) appendUsageDetail(details, '缓存命中', cachePercent + '%');
-        if (input !== null) {
-          appendUsageDetail(details, '未缓存输入', formatExactTokens(input) + ' tok');
-        }
-        if (cacheRead > 0) appendUsageDetail(details, '缓存读取', formatExactTokens(cacheRead) + ' tok');
-        if (cacheWrite > 0) appendUsageDetail(details, '缓存写入', formatExactTokens(cacheWrite) + ' tok');
-        if (output !== null) {
-          appendUsageDetail(details, '输出', formatExactTokens(output) + ' tok', reasoning > 0 ? formatExactTokens(reasoning) : null);
-        }
-        panel.appendChild(title);
-        panel.appendChild(rule);
-        panel.appendChild(details);
-        showStatPopover(trigger, panel);
-      }
-
-      function showStatPopover(trigger, panel) {
-        closeModelPicker(false);
-        closeWorkspacePicker(false);
-        document.body.appendChild(panel);
-        usagePopover = panel;
-        usagePopoverTrigger = trigger;
-        trigger.setAttribute('aria-expanded', 'true');
-        positionUsagePopover();
-      }
-
-      function toggleUsagePopover(trigger, usage) {
-        if (usagePopover && usagePopoverTrigger === trigger) {
-          closeUsagePopover(true);
-          return;
-        }
-        openUsagePopover(trigger, usage);
-      }
-
-      function attachAssistantFooter(element, message, conversation) {
-        var existing = element.querySelector('.turn-actions');
-        if (existing) existing.remove();
-        var footer = document.createElement('div');
-        footer.className = 'turn-actions';
-        footer.setAttribute('role', 'group');
-        footer.setAttribute('aria-label', '回答操作');
-        appendCopyAction(footer, message.content);
-        var readButton = document.createElement('button');
-        readButton.type = 'button';
-        readButton.className = 'message-action';
-        readButton.setAttribute('data-action', 'read-aloud');
-        readButton.setAttribute('aria-label', '朗读');
-        readButton.title = speechSupported ? '朗读' : '当前浏览器不支持语音播放';
-        readButton.disabled = !speechSupported;
-        readButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-volume"/></svg>';
-        readButton.addEventListener('click', function () { toggleReadAloud(message, element, readButton); });
-        footer.appendChild(readButton);
-        var branchButton = document.createElement('button');
-        branchButton.type = 'button';
-        branchButton.className = 'message-action';
-        branchButton.setAttribute('data-action', 'branch-turn');
-        branchButton.setAttribute('aria-label', '在新对话中分支');
-        branchButton.title = '在新对话中分支';
-        branchButton.disabled = !Number.isInteger(message.turn);
-        branchButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>';
-        branchButton.addEventListener('click', function () {
-          branchConversationAtTurn(conversation.id, message.turn);
-        });
-        footer.appendChild(branchButton);
-        var usageTotal = usageTotalTokens(message.usage);
-        if (usageTotal > 0) {
-          var usageLabel = '用量 ' + formatCompactTokens(usageTotal) + ' tok';
-          var usageButton = document.createElement('button');
-          usageButton.type = 'button';
-          usageButton.className = 'message-action usage-trigger';
-          usageButton.setAttribute('data-action', 'usage');
-          usageButton.setAttribute('aria-label', usageLabel);
-          usageButton.setAttribute('aria-haspopup', 'dialog');
-          usageButton.setAttribute('aria-expanded', 'false');
-          usageButton.title = '本轮用量';
-          usageButton.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-database"/></svg><span class="usage-label"></span>';
-          usageButton.querySelector('.usage-label').textContent = usageLabel;
-          usageButton.addEventListener('click', function () { toggleUsagePopover(usageButton, message.usage); });
-          footer.appendChild(usageButton);
-        }
-        appendMessageTime(footer, message.time);
-        element.appendChild(footer);
-        return footer;
-      }
-
-      function formatTokensPerSecond(value) {
-        var clamped = Math.max(0, Number(value) || 0);
-        return clamped >= 10 ? String(Math.round(clamped)) : String(Math.round(clamped * 10) / 10);
-      }
-
-      function formatCompactDuration(ms) {
-        var seconds = ms / 1000;
-        if (seconds < 60) return (Math.round(seconds * 10) / 10) + '秒';
-        var whole = Math.round(seconds);
-        return Math.floor(whole / 60) + '分' + (whole % 60) + '秒';
-      }
-
-      function getStoredSystemPrompt(conversation) {
-        var prompt = '';
-        if (!conversation || !Array.isArray(conversation.events)) return prompt;
-        conversation.events.forEach(function (event) {
-          var text = historySystemPrompt(event);
-          if (text) prompt = text;
-        });
-        return prompt;
-      }
-
-      function getConversationStats(conversation) {
-        var stats = {
-          turns: 0, steps: 0,
-          totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
-          hasUsage: false, hasInput: false, hasOutput: false, hasCacheRead: false,
-          totalDurationMs: 0, decodeMs: 0, decodeTokens: 0, speed: null, cacheHitPercent: null, uncachedInputTokens: 0
-        };
-        if (!conversation) return stats;
-        (conversation.events || []).forEach(function (event) {
-          if (event.type === 'turn/start' && event.data && Number.isInteger(event.data.turn) && event.data.turn > 0) {
-            stats.turns += 1;
-          }
-        });
-        stats.steps = (conversation.events || []).filter(function (event) { return event.type === 'step/start'; }).length;
-        (conversation.messages || []).forEach(function (message) {
-          if (message.role !== 'assistant') return;
-          if (!message.error && message.usage) {
-          var usage = message.usage;
-          stats.hasUsage = true;
-          stats.totalTokens += usageTotalTokens(usage);
-          if (typeof usage.inputTokens === 'number') {
-            stats.inputTokens += usage.inputTokens;
-            stats.hasInput = true;
-          }
-          if (typeof usage.outputTokens === 'number') {
-            stats.outputTokens += usage.outputTokens;
-            stats.hasOutput = true;
-          }
-          if (typeof usage.cacheReadTokens === 'number') {
-            stats.cacheReadTokens += usage.cacheReadTokens;
-            stats.hasCacheRead = true;
-          }
-          if (typeof usage.cacheWriteTokens === 'number') stats.cacheWriteTokens += usage.cacheWriteTokens;
-          if (typeof usage.reasoningTokens === 'number') stats.reasoningTokens += usage.reasoningTokens;
-          if (typeof message.turnDurationMs === 'number' && message.turnDurationMs > 0) {
-            stats.totalDurationMs += message.turnDurationMs;
-          }
-          if (typeof message.decodeMs === 'number' && message.decodeMs > 0 && typeof usage.outputTokens === 'number') {
-            stats.decodeMs += message.decodeMs;
-            stats.decodeTokens += usage.outputTokens;
-          }
-          }
-        });
-        if (stats.decodeMs > 0) stats.speed = stats.decodeTokens / (stats.decodeMs / 1000);
-        stats.uncachedInputTokens = stats.inputTokens;
-        if (stats.hasCacheRead) stats.cacheHitPercent = formatCacheHitPercent(stats.cacheReadTokens, stats.inputTokens + stats.cacheReadTokens + stats.cacheWriteTokens);
-        return stats;
-      }
-
-      function estimateContextWeight(text) {
-        var value = String(text || '');
-        var wide = 0;
-        for (var i = 0; i < value.length; i++) {
-          if (value.charCodeAt(i) > 255) wide += 1;
-        }
-        return wide + (value.length - wide) / 4;
-      }
-
-      function getContextStats(conversation) {
-        if (!conversation || !Array.isArray(conversation.messages)) return null;
-        var latest = null;
-        var latestIndex = -1;
-        for (var i = conversation.messages.length - 1; i >= 0; i--) {
-          var message = conversation.messages[i];
-          if (message.role === 'assistant' && !message.error && message.usage && usageTotalTokens(message.usage) > 0) {
-            latest = message;
-            latestIndex = i;
-            break;
-          }
-        }
-        if (!latest) return null;
-        var usedTokens = usageTotalTokens(latest.usage);
-        var latestModel = getAiModel(latest.model) || getAiModel(DEFAULT_AI_MODEL);
-        var contextWindow = latestModel ? latestModel.contextWindow : 1048576;
-        var systemText = getStoredSystemPrompt(conversation);
-        var systemWeight = estimateContextWeight(systemText);
-        var messageWeight = 0;
-        for (var j = 0; j <= latestIndex; j++) {
-          var item = conversation.messages[j];
-          if (item.error || (item.role !== 'user' && item.role !== 'assistant')) continue;
-          if (item.role === 'assistant' && Array.isArray(item.contextInjections)) {
-            item.contextInjections.forEach(function (contextInjection) {
-              messageWeight += estimateContextWeight(contextInjection.content);
-            });
-          }
-          messageWeight += estimateContextWeight(item.content);
-        }
-        var totalWeight = systemWeight + messageWeight;
-        var systemTokens = totalWeight > 0 ? Math.round(usedTokens * systemWeight / totalWeight) : 0;
-        return {
-          percent: Math.min(100, Math.round(usedTokens / contextWindow * 100)),
-          usedTokens: usedTokens,
-          contextWindow: contextWindow,
-          systemTokens: systemTokens,
-          toolsTokens: 0,
-          messageTokens: Math.max(0, usedTokens - systemTokens)
-        };
-      }
-
-      function setComposerStatReading(button, first, second) {
-        var label = document.createElement('span');
-        label.className = 'composer-stat-label';
-        label.appendChild(document.createTextNode(first));
-        if (second) {
-          var separator = document.createElement('span');
-          separator.className = 'composer-stat-sep';
-          separator.setAttribute('aria-hidden', 'true');
-          separator.textContent = '·';
-          label.appendChild(separator);
-          label.appendChild(document.createTextNode(second));
-        }
-        button.appendChild(label);
-        button.setAttribute('aria-label', second ? first + ' · ' + second : first);
-        button.title = second ? first + ' · ' + second : first;
-      }
-
-      function createComposerStatButton(kind, iconId) {
-        var wrapper = document.createElement('span');
-        wrapper.className = 'composer-stat';
-        wrapper.setAttribute('data-composer-stat', kind);
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'composer-stat-trigger';
-        button.setAttribute('aria-haspopup', 'dialog');
-        button.setAttribute('aria-expanded', 'false');
-        if (iconId) button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#' + iconId + '"/></svg>';
-        wrapper.appendChild(button);
-        return { wrapper: wrapper, button: button };
-      }
-
-      function createComposerStatPanel(titleText, titleValue, iconId, ariaLabel) {
-        var panel = document.createElement('div');
-        panel.className = 'usage-popover';
-        panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', ariaLabel);
-        panel.tabIndex = -1;
-        var title = document.createElement('div');
-        title.className = 'usage-title';
-        var titleLabel = document.createElement('span');
-        titleLabel.className = 'usage-title-label';
-        titleLabel.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#' + iconId + '"/></svg>';
-        var titleTextNode = document.createElement('span');
-        titleTextNode.textContent = titleText;
-        titleLabel.appendChild(titleTextNode);
-        var titleTotal = document.createElement('span');
-        titleTotal.className = 'usage-title-total';
-        titleTotal.textContent = titleValue;
-        title.appendChild(titleLabel);
-        title.appendChild(titleTotal);
-        var rule = document.createElement('div');
-        rule.className = 'usage-title-rule';
-        rule.setAttribute('aria-hidden', 'true');
-        panel.appendChild(title);
-        panel.appendChild(rule);
-        return panel;
-      }
-
-      function openComposerActivityPopover(trigger, stats) {
-        closeUsagePopover(false);
-        var counts = stats.turns + ' 轮 ' + stats.steps + ' 步';
-        var panel = createComposerStatPanel('会话统计', counts, 'i-gauge', '会话统计');
-        var details = document.createElement('dl');
-        details.className = 'usage-details';
-        details.setAttribute('data-session-stats-details', '');
-        if (stats.totalDurationMs > 0) appendUsageDetail(details, '模型用时', formatCompactDuration(stats.totalDurationMs));
-        if (stats.speed !== null) appendUsageDetail(details, '输出速度（TPS）', formatTokensPerSecond(stats.speed) + ' tok/s');
-        panel.appendChild(details);
-        showStatPopover(trigger, panel);
-      }
-
-      function openComposerUsagePopover(trigger, stats) {
-        closeUsagePopover(false);
-        var panel = createComposerStatPanel('Token 用量', formatExactTokens(stats.totalTokens) + ' tok', 'i-database', 'Token 用量');
-        var details = document.createElement('dl');
-        details.className = 'usage-details';
-        details.setAttribute('data-session-stats-usage', '');
-        if (stats.cacheHitPercent !== null) appendUsageDetail(details, '缓存命中', stats.cacheHitPercent + '%');
-        if (stats.hasInput) appendUsageDetail(details, '未缓存输入', formatExactTokens(stats.uncachedInputTokens) + ' tok');
-        if (stats.hasInput) appendUsageDetail(details, '缓存读取', formatExactTokens(stats.cacheReadTokens) + ' tok');
-        if (stats.cacheWriteTokens > 0) appendUsageDetail(details, '缓存写入', formatExactTokens(stats.cacheWriteTokens) + ' tok');
-        if (stats.hasOutput) appendUsageDetail(details, '输出', formatExactTokens(stats.outputTokens) + ' tok');
-        panel.appendChild(details);
-        showStatPopover(trigger, panel);
-      }
-
-      function openContextStatsPopover(trigger, context) {
-        closeUsagePopover(false);
-        var panel = document.createElement('div');
-        panel.className = 'usage-popover context-stat-popover';
-        panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '上下文已用');
-        panel.tabIndex = -1;
-        var head = document.createElement('div');
-        head.className = 'context-stat-head';
-        var headline = document.createElement('span');
-        headline.className = 'context-stat-headline';
-        headline.textContent = '上下文已用';
-        var percent = document.createElement('span');
-        percent.className = 'context-stat-percent';
-        percent.textContent = context.percent + '%';
-        var figures = document.createElement('span');
-        figures.className = 'context-stat-figures';
-        figures.textContent = '~' + formatCompactTokens(context.usedTokens) + ' / ' + formatCompactTokens(context.contextWindow);
-        head.appendChild(headline);
-        head.appendChild(percent);
-        head.appendChild(figures);
-        var bar = document.createElement('div');
-        bar.className = 'context-stat-bar';
-        bar.setAttribute('aria-hidden', 'true');
-        var rows = [
-          { key: 'systemTokens', label: '系统提示词', className: 'is-system' },
-          { key: 'toolsTokens', label: '工具定义', className: 'is-tools' },
-          { key: 'messageTokens', label: '对话消息', className: 'is-messages' }
-        ];
-        var breakdownTotal = context.systemTokens + context.toolsTokens + context.messageTokens;
-        if (breakdownTotal > 0) {
-          rows.forEach(function (row) {
-            var width = context.percent * context[row.key] / breakdownTotal;
-            if (!(width > 0)) return;
-            var segment = document.createElement('div');
-            segment.className = 'context-stat-segment ' + row.className;
-            segment.style.width = width + '%';
-            bar.appendChild(segment);
-          });
-        } else {
-          var totalSegment = document.createElement('div');
-          totalSegment.className = 'context-stat-segment';
-          totalSegment.style.width = context.percent + '%';
-          bar.appendChild(totalSegment);
-        }
-        var list = document.createElement('dl');
-        list.className = 'context-stat-rows';
-        rows.forEach(function (row) {
-          var item = document.createElement('div');
-          item.className = 'context-stat-row';
-          var term = document.createElement('dt');
-          var swatch = document.createElement('span');
-          swatch.className = 'context-stat-swatch ' + row.className;
-          swatch.setAttribute('aria-hidden', 'true');
-          term.appendChild(swatch);
-          term.appendChild(document.createTextNode(row.label));
-          var value = document.createElement('dd');
-          value.textContent = '~' + formatCompactTokens(context[row.key]);
-          item.appendChild(term);
-          item.appendChild(value);
-          list.appendChild(item);
-        });
-        panel.appendChild(head);
-        panel.appendChild(bar);
-        panel.appendChild(list);
-        showStatPopover(trigger, panel);
-      }
-
-      function toggleComposerStat(trigger, open) {
-        if (usagePopover && usagePopoverTrigger === trigger) {
-          closeUsagePopover(true);
-          return;
-        }
-        open();
-      }
-
-      function renderComposerStats() {
-        var dock = document.getElementById('composerDock');
-        if (!dock) return;
-        if (usagePopover && usagePopoverTrigger && dock.contains(usagePopoverTrigger)) closeUsagePopover(false);
-        dock.textContent = '';
-        var conversation = getActiveConversation();
-        if (!conversation) {
-          dock.hidden = true;
-          return;
-        }
-        var stats = getConversationStats(conversation);
-        if (stats.turns === 0 && !stats.hasUsage) {
-          dock.hidden = true;
-          return;
-        }
-        dock.hidden = false;
-        if (stats.turns > 0) {
-          var activity = createComposerStatButton('activity', 'i-gauge');
-          var counts = stats.turns + ' 轮 ' + stats.steps + ' 步';
-          var speed = stats.speed !== null ? formatTokensPerSecond(stats.speed) + ' tok/s' : null;
-          setComposerStatReading(activity.button, counts, speed);
-          activity.button.addEventListener('click', function () {
-            toggleComposerStat(activity.button, function () { openComposerActivityPopover(activity.button, stats); });
-          });
-          dock.appendChild(activity.wrapper);
-        }
-        if (stats.hasUsage && stats.totalTokens > 0) {
-          var usageStat = createComposerStatButton('usage', 'i-database');
-          var totalText = formatCompactTokens(stats.totalTokens) + ' tok';
-          var cacheText = stats.cacheHitPercent !== null ? '缓存命中 ' + stats.cacheHitPercent + '%' : null;
-          setComposerStatReading(usageStat.button, totalText, cacheText);
-          usageStat.button.addEventListener('click', function () {
-            toggleComposerStat(usageStat.button, function () { openComposerUsagePopover(usageStat.button, stats); });
-          });
-          dock.appendChild(usageStat.wrapper);
-        }
-        var context = getContextStats(conversation);
-        if (context) {
-          var contextStat = createComposerStatButton('context', null);
-          contextStat.button.classList.add('context-meter-trigger');
-          contextStat.button.setAttribute('aria-label', '上下文已用 ' + context.percent + '%');
-          contextStat.button.title = '上下文已用 ' + context.percent + '%';
-          var circumference = 2 * Math.PI * 5.5;
-          contextStat.button.innerHTML = '<svg class="context-meter-ring" viewBox="0 0 14 14" aria-hidden="true">'
-            + '<circle class="context-meter-track" cx="7" cy="7" r="5.5"/>'
-            + '<circle class="context-meter-fill" cx="7" cy="7" r="5.5" transform="rotate(-90 7 7)"/>'
-            + '</svg><span class="context-meter-reading"></span>';
-          contextStat.button.querySelector('.context-meter-fill').setAttribute('stroke-dasharray',
-            (circumference * context.percent / 100).toFixed(2) + ' ' + circumference.toFixed(2));
-          contextStat.button.querySelector('.context-meter-reading').textContent = context.percent + '%';
-          contextStat.button.addEventListener('click', function () {
-            toggleComposerStat(contextStat.button, function () { openContextStatsPopover(contextStat.button, context); });
-          });
-          dock.appendChild(contextStat.wrapper);
-        }
-      }
+      var usageUi = window.ZBAIUsageStats.create({
+        DEFAULT_AI_MODEL: DEFAULT_AI_MODEL,
+        appendCopyAction: appendCopyAction,
+        appendMessageTime: appendMessageTime,
+        branchConversationAtTurn: branchConversationAtTurn,
+        closeWorkspacePicker: closeWorkspacePicker,
+        formatCacheHitPercent: formatCacheHitPercent,
+        formatCompactTokens: formatCompactTokens,
+        formatExactTokens: formatExactTokens,
+        getActiveConversation: getActiveConversation,
+        getAiModel: getAiModel,
+        historySystemPrompt: historySystemPrompt,
+        input: input,
+        speechSupported: speechSupported,
+        title: title,
+        toggleReadAloud: toggleReadAloud,
+        usageTotalTokens: usageTotalTokens,
+        closeModelPicker: function (restoreFocus) { return closeModelPicker(restoreFocus); }
+      });
+      var positionUsagePopover = usageUi.positionUsagePopover;
+      var closeUsagePopover = usageUi.closeUsagePopover;
+      var appendUsageDetail = usageUi.appendUsageDetail;
+      var openUsagePopover = usageUi.openUsagePopover;
+      var showStatPopover = usageUi.showStatPopover;
+      var toggleUsagePopover = usageUi.toggleUsagePopover;
+      var attachAssistantFooter = usageUi.attachAssistantFooter;
+      var formatTokensPerSecond = usageUi.formatTokensPerSecond;
+      var formatCompactDuration = usageUi.formatCompactDuration;
+      var getStoredSystemPrompt = usageUi.getStoredSystemPrompt;
+      var getConversationStats = usageUi.getConversationStats;
+      var estimateContextWeight = usageUi.estimateContextWeight;
+      var getContextStats = usageUi.getContextStats;
+      var setComposerStatReading = usageUi.setComposerStatReading;
+      var createComposerStatButton = usageUi.createComposerStatButton;
+      var createComposerStatPanel = usageUi.createComposerStatPanel;
+      var openComposerActivityPopover = usageUi.openComposerActivityPopover;
+      var openComposerUsagePopover = usageUi.openComposerUsagePopover;
+      var openContextStatsPopover = usageUi.openContextStatsPopover;
+      var toggleComposerStat = usageUi.toggleComposerStat;
+      var renderComposerStats = usageUi.renderComposerStats;
 
       var effortSliderApi = window.ZBAIEffortSlider.create({
         efforts: AI_REASONING_EFFORTS,
@@ -2853,293 +2100,48 @@
       var paintCodexEffort = effortSliderApi.paint;
       var codexValueColorFor = effortSliderApi.valueColor;
 
-      function updateModelPickerTrigger() {
-        if (!modelPickerBtn) return;
-        var model = getAiModel(aiPreferences.model) || getAiModel(DEFAULT_AI_MODEL);
-        var effort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
-        var nameEl = modelPickerBtn.querySelector('.model-name');
-        var effortEl = modelPickerBtn.querySelector('.reasoning-level');
-        if (nameEl) nameEl.textContent = model.name;
-        var effortIndex = codexEffortIndex(effort.id);
-        var effortPct = codexPctFromIndex(effortIndex, AI_REASONING_EFFORTS.length);
-        var effortColor = effort.id === 'off' ? '' : codexValueColorFor(effortPct);
-        if (effortEl) {
-          effortEl.textContent = effort.name;
-          effortEl.style.color = effortColor;
-        }
-        var label = '选择模型和思考强度：' + model.name + '，' + effort.name;
-        modelPickerBtn.setAttribute('aria-label', label);
-        modelPickerBtn.title = label;
-      }
-
-      function syncModelControlsState() {
-        if (modelPickerBtn) modelPickerBtn.disabled = chat.busy;
-        if (!modelPickerPopover) return;
-        modelPickerPopover.querySelectorAll('button').forEach(function (control) { control.disabled = chat.busy; });
-        var root = modelPickerPopover.querySelector('.ces-slider-root');
-        if (root) {
-          root.setAttribute('data-busy', chat.busy ? '1' : '0');
-          var track = root.querySelector('.ces-track');
-          if (track) {
-            track.tabIndex = chat.busy ? -1 : 0;
-            track.setAttribute('aria-disabled', chat.busy ? 'true' : 'false');
-          }
-        }
-      }
-
-      function updateModelPickerPanel() {
-        if (!modelPickerPopover) return;
-        var model = getAiModel(aiPreferences.model) || getAiModel(DEFAULT_AI_MODEL);
-        var preferenceEffort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
-        var effortIndex = codexEffortIndex(preferenceEffort.id);
-        var sliderRoot = modelPickerPopover.querySelector('.ces-slider-root');
-        modelPickerPopover.querySelectorAll('[data-model-option]').forEach(function (option) {
-          option.setAttribute('aria-checked', option.getAttribute('data-model-option') === model.id ? 'true' : 'false');
-        });
-        var currentModel = modelPickerPopover.querySelector('.model-picker-cell-value');
-        if (currentModel) currentModel.textContent = model.name;
-        if (sliderRoot) paintCodexEffort(sliderRoot, codexPctFromIndex(effortIndex, AI_REASONING_EFFORTS.length), effortIndex);
-        syncModelControlsState();
-        updateModelPickerTrigger();
-      }
-
-      function applyModelSelection(modelId) {
-        if (chat.busy || !getAiModel(modelId)) return;
-        var previousModelId = aiPreferences.model;
-        aiPreferences.model = modelId;
-        saveAiPreferences();
-        updateModelPickerTrigger();
-        updateModelPickerPanel();
-        if (previousModelId !== modelId) {
-          var conversation = getActiveConversation();
-          if (conversation) {
-            var changedAt = Date.now();
-            var selectedEffort = getAiEffort(aiPreferences.reasoningEffort) || getAiEffort(DEFAULT_AI_REASONING_EFFORT);
-            appendConversationEvent(conversation, 'model/selection', {
-              provider: AI_PROVIDER,
-              model: modelId,
-              reasoningEffort: selectedEffort.id
-            }, changedAt);
-            conversation.updatedAt = changedAt;
-            saveHistoryState();
-            renderComposerStats();
-            renderSessionList();
-            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
-          }
-        }
-      }
-
-      function applyReasoningEffort(effortId) {
-        if (chat.busy || !getAiEffort(effortId)) return;
-        var previousEffortId = aiPreferences.reasoningEffort;
-        aiPreferences.reasoningEffort = effortId;
-        saveAiPreferences();
-        updateModelPickerTrigger();
-        updateModelPickerPanel();
-        if (previousEffortId !== effortId) {
-          var conversation = getActiveConversation();
-          if (conversation) {
-            var changedAt = Date.now();
-            appendConversationEvent(conversation, 'model/selection', {
-              provider: AI_PROVIDER,
-              model: getAiModel(aiPreferences.model) ? aiPreferences.model : DEFAULT_AI_MODEL,
-              reasoningEffort: effortId
-            }, changedAt);
-            conversation.updatedAt = changedAt;
-            saveHistoryState();
-            renderSessionList();
-            if (activeSessionView === 'trajectory') renderTrajectoryView(conversation);
-          }
-        }
-      }
-
-      function positionModelPicker() {
-        if (!modelPickerPopover || !modelPickerBtn) return;
-        var triggerRect = modelPickerBtn.getBoundingClientRect();
-        var width = modelPickerPopover.offsetWidth;
-        var height = modelPickerPopover.offsetHeight;
-        var gutter = 8;
-        var left = Math.max(gutter, Math.min(triggerRect.right - width, window.innerWidth - width - gutter));
-        var top = triggerRect.top - height - 10;
-        if (top < gutter) top = triggerRect.bottom + 10;
-        if (top + height > window.innerHeight - gutter) top = Math.max(gutter, window.innerHeight - height - gutter);
-        modelPickerPopover.style.left = Math.round(left) + 'px';
-        modelPickerPopover.style.top = Math.round(top) + 'px';
-      }
-
-      function closeModelPicker(restoreFocus) {
-        if (!modelPickerPopover) return;
-        modelPickerPopover.remove();
-        modelPickerPopover = null;
-        if (modelPickerBtn) {
-          modelPickerBtn.setAttribute('aria-expanded', 'false');
-          if (restoreFocus && modelPickerBtn.isConnected) modelPickerBtn.focus();
-        }
-      }
-
-      function showModelPickerPane(panel, pane, focus) {
-        if (!panel) return;
-        panel.setAttribute('data-pane', pane);
-        var rootPane = panel.querySelector('[data-model-pane="root"]');
-        var modelPane = panel.querySelector('[data-model-pane="model"]');
-        if (rootPane) rootPane.hidden = pane !== 'root';
-        if (modelPane) modelPane.hidden = pane !== 'model';
-        positionModelPicker();
-        if (!focus) return;
-        if (pane === 'model') {
-          var target = panel.querySelector('.model-option[aria-checked="true"]')
-            || panel.querySelector('.model-option');
-          if (target) target.focus({ preventScroll: true });
-        } else {
-          var cell = panel.querySelector('[data-open-model-list]');
-          if (cell) cell.focus({ preventScroll: true });
-        }
-      }
-
-      function openModelPicker() {
-        if (!modelPickerBtn || chat.busy) return;
-        closeUsagePopover(false);
-        closeWorkspacePicker(false);
-        closeModelPicker(false);
-        var panel = document.createElement('div');
-        panel.className = 'model-picker-popover';
-        panel.id = 'modelPickerPanel';
-        panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '模型与思考强度');
-        panel.tabIndex = -1;
-
-        var rootPane = document.createElement('div');
-        rootPane.className = 'model-picker-root';
-        rootPane.setAttribute('data-model-pane', 'root');
-        var modelCell = document.createElement('button');
-        modelCell.type = 'button';
-        modelCell.className = 'model-picker-cell';
-        modelCell.setAttribute('data-open-model-list', '');
-        modelCell.title = '选择模型';
-        modelCell.innerHTML = '<span class="model-picker-cell-label">模型</span><span class="model-picker-cell-value"></span><svg class="icon model-picker-cell-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>';
-        modelCell.addEventListener('click', function () { showModelPickerPane(panel, 'model', true); });
-        rootPane.appendChild(modelCell);
-
-        var effortSection = document.createElement('section');
-        effortSection.className = 'effort-section';
-        effortSection.setAttribute('data-effort-section', '');
-        effortSection.setAttribute('aria-label', '思考强度');
-        var effortHeading = document.createElement('div');
-        effortHeading.className = 'model-picker-heading';
-        var effortHeadingLabel = document.createElement('span');
-        effortHeadingLabel.textContent = '思考强度';
-        var effortHeadingValue = document.createElement('span');
-        effortHeadingValue.className = 'effort-current-value';
-        effortHeading.appendChild(effortHeadingLabel);
-        effortHeading.appendChild(effortHeadingValue);
-        var effortControl = createCodexEffortSlider();
-        effortSection.appendChild(effortHeading);
-        effortSection.appendChild(effortControl);
-        rootPane.appendChild(effortSection);
-
-        var modelPane = document.createElement('div');
-        modelPane.className = 'model-picker-model-pane';
-        modelPane.setAttribute('data-model-pane', 'model');
-        modelPane.setAttribute('role', 'group');
-        modelPane.setAttribute('aria-label', '模型');
-        modelPane.hidden = true;
-        var modelList = document.createElement('div');
-        modelList.className = 'model-option-list';
-        modelList.id = 'modelPickerOptions';
-        modelList.setAttribute('role', 'menu');
-        modelList.setAttribute('aria-label', '模型');
-        var modelGroup = document.createElement('div');
-        modelGroup.className = 'model-option-group';
-        modelGroup.setAttribute('role', 'group');
-        modelGroup.setAttribute('aria-labelledby', 'modelPickerProviderLabel');
-        var providerLabel = document.createElement('div');
-        providerLabel.className = 'model-option-group-label';
-        providerLabel.id = 'modelPickerProviderLabel';
-        providerLabel.textContent = 'DeepSeek API';
-        modelGroup.appendChild(providerLabel);
-        AI_MODELS.forEach(function (model) {
-          var option = document.createElement('button');
-          option.type = 'button';
-          option.className = 'model-option';
-          option.setAttribute('role', 'menuitemradio');
-          option.setAttribute('data-model-option', model.id);
-          option.setAttribute('aria-checked', 'false');
-          option.tabIndex = -1;
-          option.title = '请求模型 ID：' + model.id;
-          option.innerHTML = '<span class="model-option-copy"><span class="model-option-name"></span></span><svg class="icon model-option-check" aria-hidden="true"><use href="#i-check"/></svg>';
-          option.querySelector('.model-option-name').textContent = model.name;
-          option.addEventListener('click', function () {
-            applyModelSelection(model.id);
-            closeModelPicker(true);
-          });
-          option.addEventListener('keydown', function (event) {
-            var visible = Array.prototype.slice.call(panel.querySelectorAll('[data-model-option]'));
-            var index = visible.indexOf(option);
-            var next = null;
-            if (event.key === 'ArrowDown') next = visible[(index + 1) % visible.length];
-            else if (event.key === 'ArrowUp') next = visible[(index - 1 + visible.length) % visible.length];
-            else if (event.key === 'Home') next = visible[0];
-            else if (event.key === 'End') next = visible[visible.length - 1];
-            if (next) { event.preventDefault(); next.focus({ preventScroll: true }); }
-          });
-          modelGroup.appendChild(option);
-        });
-        modelList.appendChild(modelGroup);
-        modelPane.appendChild(modelList);
-
-        panel.appendChild(rootPane);
-        panel.appendChild(modelPane);
-        // 指针按在浮层按钮上时不让它抢走对话框焦点。虽然没有搜索输入框了，这仍能避免触屏
-        // pointerdown/pointerup 之间焦点来回切换造成按钮位移、点击落空。
-        panel.addEventListener('mousedown', function (event) {
-          if (event.button !== 0 || !event.target.closest) return;
-          if (event.target.closest('button')) event.preventDefault();
-        });
-        document.body.appendChild(panel);
-        modelPickerPopover = panel;
-        modelPickerBtn.setAttribute('aria-expanded', 'true');
-        updateModelPickerPanel();
-        showModelPickerPane(panel, 'root', false);
-        positionModelPicker();
-        modelCell.focus({ preventScroll: true });
-      }
-
-      modelPickerBtn.addEventListener('click', function (event) {
-        event.stopPropagation();
-        if (modelPickerPopover) closeModelPicker(true);
-        else openModelPicker();
+      var modelPickerApi = window.ZBAIModelPicker.create({
+        AI_MODELS: AI_MODELS,
+        AI_PROVIDER: AI_PROVIDER,
+        AI_REASONING_EFFORTS: AI_REASONING_EFFORTS,
+        DEFAULT_AI_MODEL: DEFAULT_AI_MODEL,
+        DEFAULT_AI_REASONING_EFFORT: DEFAULT_AI_REASONING_EFFORT,
+        aiPreferences: aiPreferences,
+        appendConversationEvent: appendConversationEvent,
+        chat: chat,
+        closeUsagePopover: closeUsagePopover,
+        closeWorkspacePicker: closeWorkspacePicker,
+        codexEffortIndex: codexEffortIndex,
+        codexPctFromIndex: codexPctFromIndex,
+        codexValueColorFor: codexValueColorFor,
+        conversationScroll: conversationScroll,
+        createCodexEffortSlider: createCodexEffortSlider,
+        getActiveConversation: getActiveConversation,
+        getAiEffort: getAiEffort,
+        getAiModel: getAiModel,
+        isImeComposing: isImeComposing,
+        modelPickerBtn: modelPickerBtn,
+        paintCodexEffort: paintCodexEffort,
+        renderComposerStats: renderComposerStats,
+        renderSessionList: renderSessionList,
+        renderTrajectoryView: renderTrajectoryView,
+        saveAiPreferences: saveAiPreferences,
+        saveHistoryState: saveHistoryState,
+        updateBackToBottomButton: updateBackToBottomButton,
+        isTrajectoryActive: function () { return activeSessionView === 'trajectory'; },
+        getUsagePopover: function () { return usageUi.getPopover(); },
+        getUsagePopoverTrigger: function () { return usageUi.getTrigger(); }
       });
-      document.addEventListener('click', function (event) {
-        if (!modelPickerPopover) return;
-        if (modelPickerPopover.contains(event.target) || (modelPickerBtn && modelPickerBtn.contains(event.target))) return;
-        closeModelPicker(false);
-      });
-      document.addEventListener('keydown', function (event) {
-        if (isImeComposing(event)) return;
-        if (event.key !== 'Escape' || !modelPickerPopover) return;
-        event.preventDefault();
-        if (modelPickerPopover.getAttribute('data-pane') === 'model') {
-          showModelPickerPane(modelPickerPopover, 'root', true);
-          return;
-        }
-        closeModelPicker(true);
-      });
-      document.addEventListener('click', function (event) {
-        if (!usagePopover) return;
-        if (usagePopover.contains(event.target)) return;
-        if (usagePopoverTrigger && usagePopoverTrigger.contains(event.target)) return;
-        closeUsagePopover(false);
-      });
-      document.addEventListener('keydown', function (event) {
-        if (isImeComposing(event)) return;
-        if (event.key !== 'Escape' || !usagePopover) return;
-        event.preventDefault();
-        closeUsagePopover(true);
-      });
-      if (conversationScroll) conversationScroll.addEventListener('scroll', function () {
-        if (usagePopover) closeUsagePopover(false);
-        updateBackToBottomButton();
-      }, { passive: true });
+      var updateModelPickerTrigger = modelPickerApi.updateModelPickerTrigger;
+      var syncModelControlsState = modelPickerApi.syncModelControlsState;
+      var updateModelPickerPanel = modelPickerApi.updateModelPickerPanel;
+      var applyModelSelection = modelPickerApi.applyModelSelection;
+      var applyReasoningEffort = modelPickerApi.applyReasoningEffort;
+      var positionModelPicker = modelPickerApi.positionModelPicker;
+      var closeModelPicker = modelPickerApi.closeModelPicker;
+      var showModelPickerPane = modelPickerApi.showModelPickerPane;
+      var openModelPicker = modelPickerApi.openModelPicker;
+
       function createUserTurn(text, time) {
         var userTurn = document.createElement('div');
         userTurn.className = 'user-turn';

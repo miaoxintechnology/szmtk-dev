@@ -7,7 +7,7 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script>
   (function () {
-    var version = '0.0.22';
+    var version = '0.0.23';
     window.ZBAIVersion = version;
     try {
       var u = new URL(location.href);
@@ -19,7 +19,7 @@
   })();
   </script>
   <!-- AI 页面样式（含从 DSH 源码提取的主题 token；DSH 许可证见 vendor/deepseek-harness/LICENSE） -->
-  <link rel="stylesheet" href="agent.css?v=0.0.22">
+  <link rel="stylesheet" href="agent.css?v=0.0.23">
   <!-- AI 回复与题库共用同一份 Markdown + KaTeX 渲染器（js/markdown.js） -->
   <link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.19.1">
   <script src="vendor/lz-string/lz-string.min.js?v=1.5.0"></script>
@@ -34,7 +34,7 @@
   <script src="vendor/markdown-it-plugins/markdown-it-sup.min.js?v=1.0.0"></script>
   <script src="vendor/markdown-it-plugins/markdown-it-task-lists.min.js?v=2.1.1"></script>
   <script src="vendor/katex/katex.min.js?v=0.19.1"></script>
-  <script src="js/markdown.js?v=0.0.22"></script>
+  <script src="js/markdown.js?v=0.0.23"></script>
 </head>
 <body>
 <div id="math-bg" aria-hidden="true">
@@ -314,13 +314,16 @@
 
   <div class="toast" id="toast" role="status" hidden></div>
 
-  <script src="js/agent/ai-background.js?v=0.0.22"></script>
-  <script src="js/agent/ai-history-core.js?v=0.0.22"></script>
-  <script src="js/agent/ai-trajectory.js?v=0.0.22"></script>
-  <script src="js/agent/ai-question-ui.js?v=0.0.22"></script>
-  <script src="js/agent/ai-speech.js?v=0.0.22"></script>
-  <script src="js/agent/ai-effort-slider.js?v=0.0.22"></script>
-  <script src="js/agent/ai-session-export.js?v=0.0.22"></script>
-  <script src="agent.js?v=0.0.22"></script>
+  <script src="js/agent/ai-background.js?v=0.0.23"></script>
+  <script src="js/agent/ai-history-core.js?v=0.0.23"></script>
+  <script src="js/agent/ai-trajectory.js?v=0.0.23"></script>
+  <script src="js/agent/ai-layout-controls.js?v=0.0.23"></script>
+  <script src="js/agent/ai-question-ui.js?v=0.0.23"></script>
+  <script src="js/agent/ai-speech.js?v=0.0.23"></script>
+  <script src="js/agent/ai-usage-stats.js?v=0.0.23"></script>
+  <script src="js/agent/ai-effort-slider.js?v=0.0.23"></script>
+  <script src="js/agent/ai-model-picker.js?v=0.0.23"></script>
+  <script src="js/agent/ai-session-export.js?v=0.0.23"></script>
+  <script src="agent.js?v=0.0.23"></script>
 </body>
 </html>

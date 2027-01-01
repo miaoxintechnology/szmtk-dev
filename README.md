@@ -19,10 +19,13 @@ js/
     ai-background.js          AI 数学背景动画
     ai-effort-slider.js       DSH 风格思考强度滑条
     ai-history-core.js        v1–v6 历史归一化、迁移、校验与请求投影
+    ai-layout-controls.js     对话宽度/侧栏宽度/AI 字号控制
+    ai-model-picker.js        模型选择器与思考强度滑条装配
     ai-question-ui.js         ask_user_question 卡片与问答气泡（对齐 DSH）
     ai-session-export.js      Markdown / JSONL 导出与 ZIP 归档
     ai-speech.js              TTS 朗读、PCM/WAV 封装与音频缓存
     ai-trajectory.js          轨迹数据投影、时间线、表格与五页签检查器
+    ai-usage-stats.js         用量/上下文统计、回答页脚与统计弹层
   app/
     bank-background.js        题库数学背景动画
     bank-notes.js             题库笔记与进度本地存储
