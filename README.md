@@ -1,6 +1,6 @@
 # miaoxintechnology-szmtk
 
-内容仓库：`miaoxintechnology/miaoxintechnology-szmtk-content`
+内容仓库：`https://git.miaoxintechnology.com/miaoxintechnology/miaoxintechnology-szmtk-content.git`
 
 ## 目录结构
 

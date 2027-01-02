@@ -7,9 +7,15 @@
   var CONTENT_REPO = 'miaoxintechnology/miaoxintechnology-szmtk-content';
   var CONTENT_REF = 'latest';
   var REQUESTED_REF = 'latest';
+  // Gitea 是用户指定的第一内容源。网页 /raw/ 路径没有 CORS 头，改用带 CORS 的 API raw；
+  // 文件路径接在 /raw/ 后，分支/标签通过 ?ref= 指定（main 取最新，SemVer 固定到 tag）。
+  var GITEA_API_RAW_BASE = 'https://git.miaoxintechnology.com/api/v1/repos/' + CONTENT_REPO + '/raw/';
+  var GITEA_RAW_MAIN_REF = 'main';
+  var GITEA_RAW_MAIN_BASE = GITEA_API_RAW_BASE + '?ref=' + GITEA_RAW_MAIN_REF;
   var GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/' + CONTENT_REPO + '/';
   var GITHUB_RAW_MAIN_REF = 'main';
   var CONTENT_BASES = [
+    GITEA_RAW_MAIN_BASE,
     'https://fastly.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://quantil.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
     'https://gcore.jsdelivr.net/gh/' + CONTENT_REPO + '@' + CONTENT_REF + '/',
@@ -103,6 +109,9 @@
   function pinnedBases() {
     var ref = PINNED_VERSION || (REQUESTED_REF !== 'latest' ? REQUESTED_REF : '');
     return CONTENT_BASES.map(function (b) {
+      if (b.indexOf(GITEA_API_RAW_BASE) === 0) {
+        return GITEA_API_RAW_BASE + '?ref=' + (semverValid(ref) ? ref : GITEA_RAW_MAIN_REF);
+      }
       if (b.indexOf(GITHUB_RAW_BASE) === 0) {
         return GITHUB_RAW_BASE + (semverValid(ref) ? ref : GITHUB_RAW_MAIN_REF) + '/';
       }
@@ -113,9 +122,10 @@
   function activeBase() { return pinnedBases()[CONTENT_ACTIVE_INDEX]; }
   function baseIndex(base) {
     var value = String(base || '');
-    var norm = value.indexOf(GITHUB_RAW_BASE) === 0
-      ? GITHUB_RAW_BASE + GITHUB_RAW_MAIN_REF + '/'
-      : value.replace(/@[^/]+\//, '@latest/');
+    var norm;
+    if (value.indexOf(GITEA_API_RAW_BASE) === 0) norm = GITEA_RAW_MAIN_BASE;
+    else if (value.indexOf(GITHUB_RAW_BASE) === 0) norm = GITHUB_RAW_BASE + GITHUB_RAW_MAIN_REF + '/';
+    else norm = value.replace(/@[^/]+\//, '@latest/');
     var i = CONTENT_BASES.indexOf(norm);
     return i >= 0 ? i : 0;
   }
@@ -127,6 +137,14 @@
     var bust = storageGet('sessionStorage', BUST_KEY);
     if (bust) u += '&_cb=' + encodeURIComponent(bust);
     return u;
+  }
+  function contentUrl(base, rel) {
+    var value = String(base || '');
+    if (value.indexOf(GITEA_API_RAW_BASE) === 0) {
+      var queryAt = value.indexOf('?');
+      return GITEA_API_RAW_BASE + rel + (queryAt >= 0 ? value.slice(queryAt) : '');
+    }
+    return value + rel;
   }
   function contentSourceOrder(useLatestRef) {
     var all = useLatestRef ? CONTENT_BASES.slice() : pinnedBases();
@@ -152,14 +170,14 @@
   function assetUrl(src, base) {
     var s = String(src == null ? '' : src);
     if (!s || /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(s) || s.charAt(0) === '/' || s.indexOf('data:') === 0 || s.indexOf('blob:') === 0) return s;
-    return (base || activeBase()) + s.replace(/^(?:\.\/)+/, '');
+    return contentUrl(base || activeBase(), s.replace(/^(?:\.\/)+/, ''));
   }
   function fallbackUrls(src) {
     var s = String(src == null ? '' : src);
     if (!s || /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(s) || s.charAt(0) === '/' || s.indexOf('data:') === 0 || s.indexOf('blob:') === 0) return [];
     var all = pinnedBases();
     var rel = s.replace(/^(?:\.\/)+/, ''), list = [];
-    all.forEach(function (base, i) { if (i !== CONTENT_ACTIVE_INDEX) list.push(base + rel); });
+    all.forEach(function (base, i) { if (i !== CONTENT_ACTIVE_INDEX) list.push(contentUrl(base, rel)); });
     return list;
   }
 
@@ -522,9 +540,10 @@
         settled = true; stopAll();
         var idx = baseIndex(base);
         if (idx !== CONTENT_ACTIVE_INDEX) {
-          var sourceLabel = base.indexOf(GITHUB_RAW_BASE) === 0
-            ? 'raw.githubusercontent.com'
-            : base.replace(/^https:\/\//, '').replace(/\/gh\/.*/, '');
+          var sourceLabel;
+          if (base.indexOf(GITEA_API_RAW_BASE) === 0) sourceLabel = 'git.miaoxintechnology.com';
+          else if (base.indexOf(GITHUB_RAW_BASE) === 0) sourceLabel = 'raw.githubusercontent.com';
+          else sourceLabel = base.replace(/^https:\/\//, '').replace(/\/gh\/.*/, '');
           console.warn('[题库内容] 内容源已回退到 ' + sourceLabel);
           CONTENT_ACTIVE_INDEX = idx;
         }
@@ -548,7 +567,7 @@
         pending++;
         var attempt = { active: true, loaded: 0, total: 0, version: '' };
         attempts.push(attempt);
-        var req = requestJSON(withContentVersion(base + s), attemptTimeout, function (loaded, total) {
+        var req = requestJSON(withContentVersion(contentUrl(base, s)), attemptTimeout, function (loaded, total) {
           if (settled) return;
           attempt.loaded = loaded; attempt.total = total;
           reportTracker();

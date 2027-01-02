@@ -131,7 +131,7 @@
 
 | 对象 | 权威位置 | 规则 |
 |---|---|---|
-| 题库前端版本 | `index.html` 内联 `VER`、`js/app/bank-runtime.js` 的 `VER`、`package.json.version`；当前 `0.10.1` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
+| 题库前端版本 | `index.html` 内联 `VER`、`js/app/bank-runtime.js` 的 `VER`、`package.json.version`；当前 `0.10.2` | 只改题库（不含 AI）时按原 SemVer 规则正常递增，并更新题库页资源和 `_v`。 |
 | AI 版本 | `agent.html` 内联脚本的 `version` / `window.ZBAIVersion`、`package.json.aiVersion`；当前 `0.0.32`（起始 `0.0.0`） | 只改 AI 时递增，同时更新根 `agent.css` 与 `agent.html` 加载的 `agent.css`、`agent.js`、`js/agent/ai-app-runtime.js`、`js/markdown.js`、全部 `js/agent/ai-*.js` 的 `?v=`，以及根 `agent.css` 内导入的全部 `css/agent/*.css?v=` 当前版本 以及 `agent.html` 的 `av` 规范目标。不要改题库 `VER`。 |
 | AI 会话历史格式 | `js/agent/ai-app-runtime.js` 的 `HISTORY_VERSION`、`HISTORY_KEY`；当前 `6`、`zhibank_ai_history_v6` | 结构不兼容地变化时递增版本并保留旧版本读取/迁移；禁止原地改变已发布版本的字段语义（当前为 v6）。 |
 | 题库内容版本 | 同级内容仓库的 SemVer Git tag；页面用 `cv=latest` 或 `cv=<SemVer>` | 只改题库内容时在内容仓库提交、打 SemVer tag；不需要为此改代码仓库版本。 |
@@ -145,9 +145,10 @@
 
 ## 4. 题库内容、CDN 与域名
 
-- 内容加载入口 `js/app/content.js`，`CONTENT_REPO = miaoxintechnology/miaoxintechnology-szmtk-content`。清单 `data/library.json` 的 `@latest` 只用于解析最新 SemVer；确定版本后后续请求固定到精确版本，切勿混用不同版本缓存。
-- `CONTENT_BASES` 顺序是严格的：`fastly.jsdelivr.net` → `quantil.jsdelivr.net` → `gcore.jsdelivr.net` → `testingcf.jsdelivr.net` → `cdn.jsdmirror.com` → `cdn.jsdelivr.net` → `raw.githubusercontent.com`。**GitHub Raw 永远最后**，且它不是 jsDelivr：路径是 `<repo>/<ref>/...`，没有 `@latest`、也不返回 `x-jsd-version`。`pinnedBases()` 在已知 SemVer 时用该 tag，否则用 `main`；`baseIndex()` 必须能把不同的 Raw ref 归回同一个索引。
-- 用户最新明确要求：`cdn.jsdelivr.net` 要排在前五个 CDN 之后、GitHub Raw 之前，作为第六个 CDN／倒数第二个回退源；不要把它挪到前面或删除。前五个源保留原实测顺序；调整 CDN 顺序/地址要同步 `CONTENT_BASES`、`pinnedBases`、图片 `fallbackUrls`、版本、域名单和维护说明。
+- 内容加载入口 `js/app/content.js`，`CONTENT_REPO = miaoxintechnology/miaoxintechnology-szmtk-content`。默认 `latest` 先从 Gitea API raw 的 `main` 取清单（其响应不带 SemVer 头时版本保持为空，不误标）；jsDelivr 的 `@latest` 回退源用于解析最新 SemVer，用户固定 `cv` 或 CDN 确认版本后，后续请求固定到精确 tag，切勿混用不同版本缓存。
+- Gitea 内容仓库（用户 2027-01-02 指定为**题库第一内容源**）：公网 HTTP 仓库地址 `https://git.miaoxintechnology.com/miaoxintechnology/miaoxintechnology-szmtk-content.git`；运行时只使用带 CORS 的 API raw 基址 `https://git.miaoxintechnology.com/api/v1/repos/miaoxintechnology/miaoxintechnology-szmtk-content/raw/`。文件相对路径紧接 `/raw/`（如 `/raw/data/library.json`），默认 `?ref=main`，明确固定/已确认 SemVer 时 `?ref=<tag>`。网页 `/raw/branch/...`、`/raw/tag/...` 当前没有 `Access-Control-Allow-Origin`，不要改回网页 raw。正式内网 SSH 仍是 `ssh://git@192.168.31.250:2022/miaoxintechnology/miaoxintechnology-szmtk-content.git`，公开 GitHub 仍是 `https://github.com/miaoxintechnology/miaoxintechnology-szmtk-content`。
+- `CONTENT_BASES` 顺序是严格的：`Gitea API raw` → `fastly.jsdelivr.net` → `quantil.jsdelivr.net` → `gcore.jsdelivr.net` → `testingcf.jsdelivr.net` → `cdn.jsdmirror.com` → `cdn.jsdelivr.net` → `raw.githubusercontent.com`。**Gitea API raw 第一、GitHub Raw 永远最后**。Gitea API raw 与 GitHub Raw 都不是 jsDelivr：Gitea 用 `contentUrl(base,rel)` 把相对路径放到 `/raw/` 后并保留 `?ref=main|<SemVer>`；GitHub 路径是 `<repo>/<ref>/...`，无 `@latest`；二者都不返回 `x-jsd-version`。`pinnedBases()` 在已知 SemVer 时用该 tag，否则用 `main`；`baseIndex()` 必须把 Gitea 的 main/tag 基址都归回第一源、把不同 GitHub Raw ref 归回最后源。
+- 用户最新明确要求（2027-01-02）：Gitea 内容仓库作为题库第一内容源且必须走 API raw；原有回退链的实测优先级保留——前五个源（`fastly` → `quantil` → `gcore` → `testingcf` → `cdn.jsdmirror.com`）保留原顺序，`cdn.jsdelivr.net` 仍是它们之后的第六个 CDN、GitHub Raw 之前，`raw.githubusercontent.com` 永远最后。不要因为 Gitea 排第一就删除、提前或打乱旧回退顺序；调整顺序要同步 `CONTENT_BASES`、`pinnedBases`、`baseIndex`、`contentUrl`、图片 `fallbackUrls`、版本和维护说明。
 - 前端生产来源是 `https://szm.miaoxintechnology.com`；AI 鉴权/代理只走 `auth.dpsk.miaoxintechnology.com/token` 和 `api.dpsk.miaoxintechnology.com`，由 `js/agent/ai-client.js` 统一封装。代理只接受已登记的页面 Origin（当前还有两个 `.pages.dev` 白名单来源）。
 - 上游是 `api.deepseek.com`，只由代理 Worker 访问；**永远不要把 API Key 写进前端、仓库、日志或提交里**。域名总表在工作区 `../涉及域名.txt`，新增/删除外部依赖时同步它和维护说明。
 - 本地 `tools/build_search_indexes.py` 生成内容索引；内容改动/发布流程见维护说明第 5 节。没有用户要求不要改题库数据或替用户打 tag。

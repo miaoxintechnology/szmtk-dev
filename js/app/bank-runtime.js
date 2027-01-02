@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VER = '0.10.1';
+  var VER = '0.10.2';
   var PAGE_SIZE = 5;
   var FONT_MIN = 50, FONT_MAX = 300;
   var $ = function (id) { return document.getElementById(id); };
